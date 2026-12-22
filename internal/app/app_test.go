@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -88,8 +88,8 @@ func TestServeRefusesPlaintextSecrets(t *testing.T) {
 	for _, name := range []string{"ARCANE_API_KEY", "ARCANE_MCP_TOKEN"} {
 		var errOut bytes.Buffer
 		env := serveEnv(t, map[string]string{name: "x", "@spec": serveSpec})
-		if code := run(t.Context(), env, []string{"serve"}, nil, &errOut); code != exitUsage {
-			t.Errorf("%s: exit = %d, want %d", name, code, exitUsage)
+		if code := Serve(t.Context(), env, "test", &errOut, nil); code != ExitUsage {
+			t.Errorf("%s: exit = %d, want %d", name, code, ExitUsage)
 		}
 		if !strings.Contains(errOut.String(), "use "+name+"_FILE") {
 			t.Errorf("%s: stderr = %q", name, errOut.String())
@@ -116,8 +116,8 @@ func TestServeConfigErrorsExit2(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var errOut bytes.Buffer
-			if code := run(t.Context(), serveEnv(t, tt.vars), []string{"serve"}, nil, &errOut); code != exitUsage {
-				t.Errorf("exit = %d, want %d (stderr %q)", code, exitUsage, errOut.String())
+			if code := Serve(t.Context(), serveEnv(t, tt.vars), "test", &errOut, nil); code != ExitUsage {
+				t.Errorf("exit = %d, want %d (stderr %q)", code, ExitUsage, errOut.String())
 			}
 			if !strings.Contains(errOut.String(), tt.want) {
 				t.Errorf("stderr = %q, want %q", errOut.String(), tt.want)
@@ -136,8 +136,8 @@ func TestServeSpecWaitExpires(t *testing.T) {
 
 	var errOut lockedBuffer
 	env := serveEnv(t, map[string]string{"ARCANE_MCP_SPEC_WAIT": "100ms"})
-	if code := serveCode(t, env, &errOut); code != exitFailure {
-		t.Errorf("exit = %d, want %d (stderr %q)", code, exitFailure, errOut.String())
+	if code := serveCode(t, env, &errOut); code != ExitFailure {
+		t.Errorf("exit = %d, want %d (stderr %q)", code, ExitFailure, errOut.String())
 	}
 	if !strings.Contains(errOut.String(), "OpenAPI spec not available") {
 		t.Errorf("stderr = %q", errOut.String())
@@ -146,7 +146,7 @@ func TestServeSpecWaitExpires(t *testing.T) {
 
 func serveCode(t *testing.T, env config.Env, errOut *lockedBuffer) int {
 	t.Helper()
-	return runServe(t.Context(), env, errOut, nil)
+	return Serve(t.Context(), env, "test", errOut, nil)
 }
 
 // startServe runs serve in the background and returns its address and a stop
@@ -157,7 +157,7 @@ func startServe(t *testing.T, env config.Env) (addr string, errOut *lockedBuffer
 	ctx, cancel := context.WithCancel(t.Context())
 	ready := make(chan string, 1)
 	done := make(chan int, 1)
-	go func() { done <- runServe(ctx, env, errOut, func(a string) { ready <- a }) }()
+	go func() { done <- Serve(ctx, env, "test", errOut, func(a string) { ready <- a }) }()
 	select {
 	case addr = <-ready:
 	case code := <-done:
@@ -216,7 +216,7 @@ func TestServeEndToEndWithSpecFile(t *testing.T) {
 		t.Error("Arcane did not receive the API key")
 	}
 
-	if code := stop(); code != exitOK {
+	if code := stop(); code != ExitOK {
 		t.Errorf("exit = %d, want 0", code)
 	}
 	logs := errOut.String()
@@ -249,7 +249,7 @@ func TestServeFetchesSpecFromManagerAndWarnsOnOtherVersion(t *testing.T) {
 	t.Cleanup(arcane.Close)
 
 	_, errOut, stop := startServe(t, serveEnv(t, map[string]string{"ARCANE_URL": arcane.URL}))
-	if code := stop(); code != exitOK {
+	if code := stop(); code != ExitOK {
 		t.Errorf("exit = %d", code)
 	}
 	logs := errOut.String()
@@ -271,15 +271,15 @@ func TestHealthcheckCommand(t *testing.T) {
 	}
 	vars := map[string]string{"ARCANE_MCP_LISTEN": ":" + port}
 	var errOut bytes.Buffer
-	if code := run(t.Context(), serveEnv(t, vars), []string{"healthcheck"}, nil, &errOut); code != exitOK {
+	if code := Healthcheck(t.Context(), serveEnv(t, vars), &errOut); code != ExitOK {
 		t.Errorf("healthy server: exit = %d, stderr %q", code, errOut.String())
 	}
 	stop()
 	errOut.Reset()
-	if code := run(t.Context(), serveEnv(t, vars), []string{"healthcheck"}, nil, &errOut); code != exitFailure {
-		t.Errorf("stopped server: exit = %d, want %d", code, exitFailure)
+	if code := Healthcheck(t.Context(), serveEnv(t, vars), &errOut); code != ExitFailure {
+		t.Errorf("stopped server: exit = %d, want %d", code, ExitFailure)
 	}
-	if code := run(t.Context(), serveEnv(t, map[string]string{"ARCANE_MCP_LISTEN": "nonsense"}), []string{"healthcheck"}, nil, &errOut); code != exitFailure {
+	if code := Healthcheck(t.Context(), serveEnv(t, map[string]string{"ARCANE_MCP_LISTEN": "nonsense"}), &errOut); code != ExitFailure {
 		t.Errorf("bad address: exit = %d", code)
 	}
 }

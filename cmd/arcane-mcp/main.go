@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/WackEarl/arcane-mcp/internal/app"
 	"github.com/WackEarl/arcane-mcp/internal/config"
 )
 
@@ -19,9 +20,9 @@ import (
 var version = "dev"
 
 const (
-	exitOK      = 0
-	exitFailure = 1
-	exitUsage   = 2
+	exitOK      = app.ExitOK
+	exitFailure = app.ExitFailure
+	exitUsage   = app.ExitUsage
 )
 
 func main() {
@@ -40,9 +41,9 @@ func run(ctx context.Context, env config.Env, args []string, stdout, stderr io.W
 	}
 	switch cmd {
 	case "serve":
-		return runServe(ctx, env, stderr, nil)
+		return app.Serve(ctx, env, version, stderr, nil)
 	case "healthcheck":
-		return runHealthcheck(ctx, env, stderr)
+		return app.Healthcheck(ctx, env, stderr)
 	case "version":
 		fmt.Fprintf(stdout, "arcane-mcp %s\n", version)
 		return exitOK

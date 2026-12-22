@@ -1,4 +1,7 @@
-package main
+// Package app wires the parts of arcane-mcp together: configuration, policy,
+// spec, tool table, Arcane client and MCP server. cmd/arcane-mcp and the
+// integration test both start the service through it.
+package app
 
 import (
 	"context"
@@ -19,29 +22,36 @@ import (
 	"github.com/WackEarl/arcane-mcp/internal/upstream"
 )
 
+// Exit codes of the service commands.
+const (
+	ExitOK      = 0
+	ExitFailure = 1
+	ExitUsage   = 2
+)
+
 // expectedArcaneVersion is the Arcane release the policy was written for. A
 // different version only produces a warning.
 const expectedArcaneVersion = "3.4.2"
 
-// runServe starts the MCP server and blocks until ctx is canceled. ready, if
-// not nil, is called with the listen address once the server accepts.
-func runServe(ctx context.Context, env config.Env, stderr io.Writer, ready func(addr string)) int {
+// Serve starts the MCP server and blocks until ctx is canceled. version is
+// the program version. ready, if not nil, is called with the listen address once the server accepts.
+func Serve(ctx context.Context, env config.Env, version string, stderr io.Writer, ready func(addr string)) int {
 	cfg, err := config.Load(env)
 	if err != nil {
 		fmt.Fprintln(stderr, "arcane-mcp:", err)
-		return exitUsage
+		return ExitUsage
 	}
 	log := slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 
 	pol, err := loadPolicy(cfg)
 	if err != nil {
 		fmt.Fprintln(stderr, "arcane-mcp:", err)
-		return exitUsage
+		return ExitUsage
 	}
 	doc, err := loadSpec(ctx, cfg, log)
 	if err != nil {
 		log.ErrorContext(ctx, "cannot load the OpenAPI spec", "error", err)
-		return exitFailure
+		return ExitFailure
 	}
 	if doc.Version != expectedArcaneVersion {
 		log.WarnContext(ctx, "the Arcane version differs from the one the default policy was written for",
@@ -50,7 +60,7 @@ func runServe(ctx context.Context, env config.Env, stderr io.Writer, ready func(
 	table, err := tools.Build(doc, pol)
 	if err != nil {
 		fmt.Fprintln(stderr, "arcane-mcp:", err)
-		return exitUsage
+		return ExitUsage
 	}
 	log.InfoContext(ctx, "spec loaded", "arcane_version", doc.Version,
 		"operations", len(doc.Operations), "tools", table.Len(), "mode", string(cfg.Mode))
@@ -69,7 +79,7 @@ func runServe(ctx context.Context, env config.Env, stderr io.Writer, ready func(
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, "arcane-mcp:", err)
-		return exitUsage
+		return ExitUsage
 	}
 	srv, err := server.New(server.Options{
 		Table: table, Caller: client, Tokens: tokens, Mode: cfg.Mode,
@@ -77,14 +87,14 @@ func runServe(ctx context.Context, env config.Env, stderr io.Writer, ready func(
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, "arcane-mcp:", err)
-		return exitFailure
+		return ExitFailure
 	}
 
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", cfg.Listen)
 	if err != nil {
 		log.ErrorContext(ctx, "cannot listen", "error", err)
-		return exitFailure
+		return ExitFailure
 	}
 	log.InfoContext(ctx, "listening", "addr", ln.Addr().String())
 	if ready != nil {
@@ -92,10 +102,10 @@ func runServe(ctx context.Context, env config.Env, stderr io.Writer, ready func(
 	}
 	if err := srv.Serve(ctx, ln); err != nil {
 		log.ErrorContext(ctx, "server stopped", "error", err)
-		return exitFailure
+		return ExitFailure
 	}
 	log.InfoContext(ctx, "stopped")
-	return exitOK
+	return ExitOK
 }
 
 func loadPolicy(cfg *config.Config) (*policy.Policy, error) {
@@ -133,9 +143,9 @@ func loadSpec(ctx context.Context, cfg *config.Config, log *slog.Logger) (*opena
 	return doc, nil
 }
 
-// runHealthcheck asks the local server's /healthz; it is the HEALTHCHECK of
+// Healthcheck asks the local server's /healthz; it is the HEALTHCHECK of
 // the container image.
-func runHealthcheck(ctx context.Context, env config.Env, stderr io.Writer) int {
+func Healthcheck(ctx context.Context, env config.Env, stderr io.Writer) int {
 	listen := ":8080"
 	if v, ok := env.Lookup("ARCANE_MCP_LISTEN"); ok && strings.TrimSpace(v) != "" {
 		listen = strings.TrimSpace(v)
@@ -143,24 +153,24 @@ func runHealthcheck(ctx context.Context, env config.Env, stderr io.Writer) int {
 	_, port, err := net.SplitHostPort(listen)
 	if err != nil {
 		fmt.Fprintln(stderr, "arcane-mcp: ARCANE_MCP_LISTEN must be host:port or :port")
-		return exitFailure
+		return ExitFailure
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", port)+"/healthz", nil)
 	if err != nil {
 		fmt.Fprintln(stderr, "arcane-mcp: healthcheck:", err)
-		return exitFailure
+		return ExitFailure
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		fmt.Fprintln(stderr, "arcane-mcp: healthcheck failed")
-		return exitFailure
+		return ExitFailure
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		fmt.Fprintf(stderr, "arcane-mcp: healthcheck: HTTP %d\n", resp.StatusCode)
-		return exitFailure
+		return ExitFailure
 	}
-	return exitOK
+	return ExitOK
 }

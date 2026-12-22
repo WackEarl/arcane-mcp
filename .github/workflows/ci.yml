@@ -117,3 +117,58 @@ jobs:
           for platform in linux/amd64 linux/arm64; do
             docker run --rm --platform "$platform" "$IMAGE" version
           done
+
+  # The service against a real Arcane v3.4.2 manager (image pinned by digest):
+  # the spec is fetched live, a test container logs hello-arcane-log, and
+  # internal/integration/integration_test.go drives the MCP tools. The live
+  # spec is uploaded as an artifact; it is the source of
+  # testdata/openapi-v3.4.2.json.gz.
+  integration:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      ARCANE_IMAGE: ghcr.io/getarcaneapp/manager:v3.4.2@sha256:1456af39f66f051633a6d8fd1cbab8f8650464ebb2aff14137270604fc1c5e0c
+      ARCANE_TEST_CONTAINER: arcane-mcp-hello
+      ARCANE_URL: http://127.0.0.1:3552
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Start the Arcane manager
+        run: |
+          set -eu
+          key="arc_$(openssl rand -hex 24)"
+          echo "::add-mask::$key"
+          umask 077
+          printf '%s\n' "$key" >"$RUNNER_TEMP/arcane-api-key"
+          echo "ARCANE_API_KEY_FILE=$RUNNER_TEMP/arcane-api-key" >>"$GITHUB_ENV"
+          docker run -d --name arcane -p 127.0.0.1:3552:3552 \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -e ARCANE_ENCRYPTION_KEY="$(openssl rand -hex 16)" \
+            -e ARCANE_APP_URL="$ARCANE_URL" \
+            -e ARCANE_DEFAULT_ADMIN_PASSWORD="Aa1-$(openssl rand -hex 16)" \
+            -e ARCANE_ADMIN_STATIC_API_KEY="$key" \
+            "$ARCANE_IMAGE"
+          for _ in $(seq 1 60); do
+            curl -sf -o "$RUNNER_TEMP/openapi.json" "$ARCANE_URL/api/openapi.json" && exit 0
+            sleep 2
+          done
+          echo "the manager did not come up" >&2
+          docker logs arcane >&2
+          exit 1
+      - name: Start the test container
+        run: docker run -d --name "$ARCANE_TEST_CONTAINER" alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f sh -c 'echo hello-arcane-log; sleep 3600'
+      - name: Integration test
+        run: go test -tags integration -count=1 -v ./internal/integration
+      - name: Manager log
+        if: failure()
+        run: docker logs arcane 2>&1 | tail -80
+      - name: Upload the live spec
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arcane-openapi-v3.4.2
+          path: ${{ runner.temp }}/openapi.json
+          if-no-files-found: warn
+          retention-days: 7
