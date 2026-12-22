@@ -33,7 +33,7 @@ func TestPolicyDefaults(t *testing.T) {
 		{"unknown tag is invisible", cand("GET", "/x", "x", "Brand New"), false},
 		{"no tag", cand("GET", "/x", "x"), false},
 		{"post removed in read-only", cand("POST", "/x", "x", "Containers"), false},
-		{"head is read", cand("HEAD", "/x", "x", "Containers"), true},
+		{"head is not exposed", cand("HEAD", "/x", "x", "Containers"), false},
 		{"denied tag next to allowed tag", cand("GET", "/x", "x", "Containers", "Settings"), false},
 		{"denied path segment", cand("GET", "/environments/{id}/containers/{cid}/secrets", "x", "Containers"), false},
 		{"environments is not env", cand("GET", "/environments/{id}", "x", "Environments"), true},

@@ -17,7 +17,8 @@ import (
 type Mode string
 
 const (
-	// ReadOnly exposes GET (and HEAD) operations only. It is the default.
+	// ReadOnly exposes GET operations only (HEAD ones carry no body and have a
+	// GET twin). It is the default.
 	ReadOnly Mode = "read-only"
 	// ReadWrite exposes every method the other rules let through.
 	ReadWrite Mode = "read-write"
@@ -51,7 +52,7 @@ var (
 	defaultAllowTags = []string{
 		"Containers", "Projects", "Images", "Volumes", "Networks", "Environments",
 		"Events", "System", "Image Updates", "Vulnerabilities", "Activities",
-		"Jobs", "Health", "Version",
+		"Health", "Version",
 	}
 	defaultDenyTags = []string{
 		"Users", "Roles", "API Keys", "Auth", "OIDC", "Passkeys", "MFA", "Settings",
@@ -60,10 +61,16 @@ var (
 		"Mobile Push", "Uploads", "Builds", "Project Workspace", "Volume Workspace",
 		"Volume Backup", "Application Images", "Swarm", "GitOps Syncs", "Templates",
 		"Diagnostics", "JobSchedules",
+		// Found in the v3.4.2 spec (see SPEC.md): secrets or file access.
+		"Project Backup", "Build Workspace", "Enrollment", "Git Repositories", "Playwright",
 	}
 	defaultDenySegments = []string{
 		"secrets", "secret", "env", "variables", "files", "file", "archive",
 		"backup", "backups", "restore", "credentials", "keys", "tokens",
+		// Found in the v3.4.2 spec (see SPEC.md): mTLS private keys and
+		// bundles, deployment snippets with agent tokens, pairing, and
+		// exports (image tarballs).
+		"mtls", "deployment", "pair", "export",
 	}
 )
 
@@ -171,7 +178,7 @@ type Decision struct {
 func (p *Policy) Decide(c Candidate) Decision {
 	no := func(reason string) Decision { return Decision{Reason: reason} }
 
-	if p.mode == ReadOnly && c.Method != http.MethodGet && c.Method != http.MethodHead {
+	if p.mode == ReadOnly && c.Method != http.MethodGet {
 		return no("read-only mode")
 	}
 	if reason := hardExclusion(c); reason != "" {

@@ -91,7 +91,9 @@ func Build(doc *openapi.Document, pol *policy.Policy) (*Table, error) {
 	owner := map[string]openapi.Operation{}
 	for _, op := range doc.Operations {
 		name := Name(op)
-		if name == "" {
+		if name == "" || op.OtherBody {
+			// No name, or a body (multipart, octet-stream) that a JSON tool
+			// call cannot carry.
 			continue
 		}
 		d := pol.Decide(policy.Candidate{

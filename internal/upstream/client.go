@@ -216,7 +216,7 @@ func (c *Client) success(ctx context.Context, resp *http.Response) (string, erro
 			return "ok", nil
 		}
 		return string(c.red.JSON(data)), nil
-	case strings.HasPrefix(mt, "text/"):
+	case strings.HasPrefix(mt, "text/") || isTextDownload(resp, mt):
 		tail, total, err := readTail(resp.Body, c.maxText)
 		if err != nil {
 			return "", callErr("Arcane unreachable: %s", ctxReasonOr(ctx, "the response was cut off"))
@@ -318,4 +318,20 @@ func newHTTPClient(caPEM []byte) (*http.Client, error) {
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
+}
+
+// isTextDownload reports whether an octet-stream answer is a text file: Arcane
+// sends the container logs as application/octet-stream with a Content-
+// Disposition file name ending in .log or .txt. Other octet-streams and
+// archives stay binary.
+func isTextDownload(resp *http.Response, mt string) bool {
+	if mt != "application/octet-stream" {
+		return false
+	}
+	_, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
+	if err != nil {
+		return false
+	}
+	name := strings.ToLower(params["filename"])
+	return strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".txt")
 }

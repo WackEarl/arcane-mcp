@@ -29,8 +29,11 @@ var (
 	// .env text, log lines. The value is a quoted string or up to the next
 	// whitespace.
 	assignment = regexp.MustCompile(`(?i)([A-Za-z0-9_.\-]*(?:` + sensitive + `)[A-Za-z0-9_.\-]*)=("[^"]*"|'[^']*'|\S*)`)
-	bearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
-	basic      = regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}`)
+	// NAME: value at the start of a line (YAML mappings, compose files).
+	// "authorization" is left to the Bearer and Basic rules below.
+	yamlAssignment = regexp.MustCompile(`(?im)^([ \t]*(?:-[ \t]+)?[A-Za-z0-9_.\-]*(?:password|passwd|secret|token|apikey|api_key|private_key|credential)[A-Za-z0-9_.\-]*[ \t]*:[ \t]*)(\S[^\r\n]*)$`)
+	bearer         = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
+	basic          = regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}`)
 )
 
 // Redactor masks secrets. It is immutable and safe for concurrent use.
@@ -67,6 +70,7 @@ func (r *Redactor) Text(s string) string {
 		s = r.secrets.Replace(s)
 	}
 	s = assignment.ReplaceAllString(s, "${1}="+Mask)
+	s = yamlAssignment.ReplaceAllString(s, "${1}"+Mask)
 	s = bearer.ReplaceAllString(s, "Bearer "+Mask)
 	s = basic.ReplaceAllString(s, "Basic "+Mask)
 	for _, re := range r.additive {

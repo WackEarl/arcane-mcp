@@ -24,6 +24,8 @@ func TestRedactText(t *testing.T) {
 		{"quoted value", `SECRET_KEY="a b c" next=1`, `SECRET_KEY=*** next=1`},
 		{"single quoted", `TOKEN='a b'`, `TOKEN=***`},
 		{"env text", "A=1\nGITHUB_TOKEN=ghp_abc\nB=2", "A=1\nGITHUB_TOKEN=***\nB=2"},
+		{"yaml mapping", "services:\n  db:\n    environment:\n      DB_PASSWORD: hunter2\n      PATH: /bin\n      - API_TOKEN: abc\n", "services:\n  db:\n    environment:\n      DB_PASSWORD: ***\n      PATH: /bin\n      - API_TOKEN: ***\n"},
+		{"yaml key without value", "secrets:\n  - db_password\n", "secrets:\n  - db_password\n"},
 		{"bearer", `Authorization: Bearer abc.def`, `Authorization: Bearer ***`},
 		{"bearer lower", `got bearer abc.def-ghi=`, `got Bearer ***`},
 		{"basic", `Authorization: Basic dXNlcjpwYXNzd29yZA==`, `Authorization: Basic ***`},
