@@ -92,16 +92,9 @@ func New(o Options) (*Client, error) {
 	if err != nil || u.Host == "" {
 		return nil, errors.New("upstream: invalid base URL")
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if len(o.CAPEM) > 0 {
-		pool, err := x509.SystemCertPool()
-		if err != nil {
-			pool = x509.NewCertPool()
-		}
-		if !pool.AppendCertsFromPEM(o.CAPEM) {
-			return nil, errors.New("upstream: the CA file holds no certificate")
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	hc, err := newHTTPClient(o.CAPEM)
+	if err != nil {
+		return nil, err
 	}
 	inflight := max(o.MaxInflight, 1)
 	red := o.Redactor
@@ -109,15 +102,11 @@ func New(o Options) (*Client, error) {
 		red = redact.New(nil, nil)
 	}
 	return &Client{
-		base:   strings.TrimRight(u.Scheme+"://"+u.Host+strings.TrimRight(u.Path, "/"), "/"),
-		prefix: strings.TrimRight(o.Prefix, "/"),
-		apiKey: o.APIKey,
-		mode:   o.Mode,
-		http: &http.Client{
-			Transport: transport,
-			// Arcane must not be able to send the API key elsewhere.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		base:    strings.TrimRight(u.Scheme+"://"+u.Host+strings.TrimRight(u.Path, "/"), "/"),
+		prefix:  strings.TrimRight(o.Prefix, "/"),
+		apiKey:  o.APIKey,
+		mode:    o.Mode,
+		http:    hc,
 		agent:   "arcane-mcp/" + o.Version,
 		sem:     make(chan struct{}, inflight),
 		red:     red,
@@ -309,4 +298,24 @@ func errorMessage(data []byte) string {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
+}
+
+// newHTTPClient returns the client for Arcane: no redirects, so that Arcane
+// cannot send the API key to another host, and an optional extra CA.
+func newHTTPClient(caPEM []byte) (*http.Client, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if len(caPEM) > 0 {
+		pool, err := x509.SystemCertPool()
+		if err != nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, errors.New("upstream: the CA file holds no certificate")
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	}
+	return &http.Client{
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
 }

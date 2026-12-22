@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/WackEarl/arcane-mcp/internal/config"
 )
 
 const toolsSpec = `{"openapi":"3.1.0","paths":{
@@ -25,7 +27,7 @@ func TestToolsCommand(t *testing.T) {
 
 	spec := writeFile(t, "spec.json", toolsSpec)
 	var out, errOut bytes.Buffer
-	if code := run([]string{"tools", "--spec-file", spec}, &out, &errOut); code != exitOK {
+	if code := run(t.Context(), config.OSEnv(), []string{"tools", "--spec-file", spec}, &out, &errOut); code != exitOK {
 		t.Fatalf("exit = %d, stderr %q", code, errOut.String())
 	}
 	if got, want := out.String(), "list_c\tGET\t/c\tContainers\n"; got != want {
@@ -33,7 +35,7 @@ func TestToolsCommand(t *testing.T) {
 	}
 
 	out.Reset()
-	if code := run([]string{"tools", "--spec-file", spec, "--mode", "read-write"}, &out, &errOut); code != exitOK {
+	if code := run(t.Context(), config.OSEnv(), []string{"tools", "--spec-file", spec, "--mode", "read-write"}, &out, &errOut); code != exitOK {
 		t.Fatalf("exit = %d", code)
 	}
 	if got, want := out.String(), "list_c\tGET\t/c\tContainers\nmake_c\tPOST\t/c\tContainers\n"; got != want {
@@ -63,7 +65,7 @@ func TestToolsCommandErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var out, errOut bytes.Buffer
-			if code := run(tt.args, &out, &errOut); code != tt.wantCode {
+			if code := run(t.Context(), config.OSEnv(), tt.args, &out, &errOut); code != tt.wantCode {
 				t.Errorf("exit = %d, want %d", code, tt.wantCode)
 			}
 			if !strings.Contains(errOut.String(), tt.wantErr) {
