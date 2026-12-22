@@ -1,0 +1,174 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Called by release.yml for version tags: the release only goes on when
+  # these jobs are green.
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the runs of the older commit. Every
+# other run (main, tags, the release's call of this workflow) gets its own
+# group and is never cancelled.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: go vet
+        run: go vet ./...
+      - name: No background contexts outside main and tests
+        run: |
+          if grep -rnE 'context\.(Background|TODO)\(' --include='*.go' --exclude='*_test.go' internal; then
+            echo "use the caller's context"; exit 1
+          fi
+      - name: Tests (race)
+        run: go test -race -count=1 ./...
+      - name: Fuzz the OpenAPI reference resolver (short)
+        run: go test -run '^$' -fuzz '^FuzzResolveRef$' -fuzztime 15s ./internal/openapi
+      - name: Fuzz the policy rule parser (short)
+        run: go test -run '^$' -fuzz '^FuzzParseRule$' -fuzztime 15s ./internal/policy
+      - name: Fuzz the redaction (short)
+        run: go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 15s ./internal/redact
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+      - name: Shell scripts
+        run: shellcheck contrib/*.sh
+
+  # Builds the image for amd64 and runs contrib/container-test.sh against it:
+  # the user, the read-only run with dropped capabilities, the image's own
+  # health check and the 401 on /mcp.
+  container-test:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: arcane-mcp:test
+          build-args: VERSION=${{ github.ref_name }}
+          cache-from: type=gha,scope=amd64
+          cache-to: type=gha,scope=amd64,mode=max
+      - name: Container test
+        run: contrib/container-test.sh arcane-mcp:test
+
+  # Builds the multi-arch image like the release does, pushes it to a
+  # throw-away registry on the runner (never to ghcr.io) and checks the pushed
+  # manifest: both linux/amd64 and linux/arm64 must be in it, and both images
+  # must start. Version tags build and push the real image in release.yml.
+  image:
+    needs: test
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    services:
+      registry:
+        image: registry:3.1.4@sha256:638d463b27fba27db23aede408d3460dbf887a5062d5035d05cfeea5505df1e7
+        ports:
+          - 5000:5000
+    env:
+      IMAGE: localhost:5000/arcane-mcp:ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: network=host # so that the builder can push to localhost:5000
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}
+          build-args: VERSION=${{ github.ref_name }}
+          cache-from: type=gha,scope=multiarch
+          cache-to: type=gha,scope=multiarch,mode=max
+      - name: The manifest has both platforms
+        run: contrib/check-platforms.sh "$IMAGE"
+      - name: Both images start
+        run: |
+          for platform in linux/amd64 linux/arm64; do
+            docker run --rm --platform "$platform" "$IMAGE" version
+          done
+
+  # The service against a real Arcane v3.4.2 manager (image pinned by digest):
+  # the spec is fetched live, a test container logs hello-arcane-log, and
+  # internal/integration/integration_test.go drives the MCP tools. The live
+  # spec is uploaded as an artifact; it is the source of
+  # testdata/openapi-v3.4.2.json.gz.
+  integration:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      ARCANE_IMAGE: ghcr.io/getarcaneapp/manager:v3.4.2@sha256:1456af39f66f051633a6d8fd1cbab8f8650464ebb2aff14137270604fc1c5e0c
+      ARCANE_TEST_CONTAINER: arcane-mcp-hello
+      ARCANE_URL: http://127.0.0.1:3552
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Start the Arcane manager
+        run: |
+          set -eu
+          key="arc_$(openssl rand -hex 24)"
+          echo "::add-mask::$key"
+          umask 077
+          printf '%s\n' "$key" >"$RUNNER_TEMP/arcane-api-key"
+          echo "ARCANE_API_KEY_FILE=$RUNNER_TEMP/arcane-api-key" >>"$GITHUB_ENV"
+          docker run -d --name arcane -p 127.0.0.1:3552:3552 \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -e ARCANE_ENCRYPTION_KEY="$(openssl rand -hex 16)" \
+            -e ARCANE_APP_URL="$ARCANE_URL" \
+            -e ARCANE_DEFAULT_ADMIN_PASSWORD="Aa1-$(openssl rand -hex 16)" \
+            -e ARCANE_ADMIN_STATIC_API_KEY="$key" \
+            "$ARCANE_IMAGE"
+          for _ in $(seq 1 60); do
+            curl -sf -o "$RUNNER_TEMP/openapi.json" "$ARCANE_URL/api/openapi.json" && exit 0
+            sleep 2
+          done
+          echo "the manager did not come up" >&2
+          docker logs arcane >&2
+          exit 1
+      - name: Start the test container
+        run: docker run -d --name "$ARCANE_TEST_CONTAINER" alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f sh -c 'echo hello-arcane-log; sleep 3600'
+      - name: Integration test
+        run: go test -tags integration -count=1 -v ./internal/integration
+      - name: Manager log
+        if: failure()
+        run: docker logs arcane 2>&1 | tail -80
+      - name: Upload the live spec
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arcane-openapi-v3.4.2
+          path: ${{ runner.temp }}/openapi.json
+          if-no-files-found: warn
+          retention-days: 7
