@@ -1,7 +1,7 @@
 // Package policy decides which OpenAPI operations become MCP tools.
 //
 // An operation is exposed when it passes, in order: the mode (read-only
-// allows GET and HEAD only), the hard exclusions that nothing can lift
+// exposes GET only), the hard exclusions that nothing can lift
 // (streams, WebSockets, shells), the built-in default denials (lifted only
 // by unsafe_allow), the allowlist, and finally the denylist, which always
 // wins.
