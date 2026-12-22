@@ -1,0 +1,23 @@
+# Binaries and build output
+/arcane-mcp
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Go workspace files
+go.work
+go.work.sum
+
+# Local secrets
+.env
+*.env
+/secrets/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
