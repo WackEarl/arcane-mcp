@@ -142,6 +142,8 @@ func TestLoadInvalid(t *testing.T) {
 		{"zero duration", map[string]string{"ARCANE_MCP_SPEC_WAIT": "0s"}, nil, "ARCANE_MCP_SPEC_WAIT"},
 		{"bad size", map[string]string{"ARCANE_MCP_MAX_JSON_BYTES": "-1"}, nil, "ARCANE_MCP_MAX_JSON_BYTES"},
 		{"bad inflight", map[string]string{"ARCANE_MCP_MAX_INFLIGHT": "x"}, nil, "ARCANE_MCP_MAX_INFLIGHT"},
+		{"inflight zero", map[string]string{"ARCANE_MCP_MAX_INFLIGHT": "0"}, nil, "ARCANE_MCP_MAX_INFLIGHT"},
+		{"inflight huge", map[string]string{"ARCANE_MCP_MAX_INFLIGHT": "9999999999"}, nil, "ARCANE_MCP_MAX_INFLIGHT"},
 		{"bad level", map[string]string{"ARCANE_MCP_LOG_LEVEL": "loud"}, nil, "ARCANE_MCP_LOG_LEVEL"},
 		{"bad listen", map[string]string{"ARCANE_MCP_LISTEN": "8080"}, nil, "ARCANE_MCP_LISTEN"},
 		{"missing ca", map[string]string{"ARCANE_CA_FILE": "/nope"}, nil, "ARCANE_CA_FILE"},

@@ -22,6 +22,9 @@ import (
 // MinTokenLen is the shortest Bearer token that is accepted.
 const MinTokenLen = 32
 
+// maxInflightLimit bounds ARCANE_MCP_MAX_INFLIGHT.
+const maxInflightLimit = 1024
+
 var (
 	// ErrPlaintextSecret means a secret was given as a plain variable.
 	ErrPlaintextSecret = errors.New("config: plain-text secret")
@@ -100,7 +103,7 @@ func Load(env Env) (*Config, error) {
 		CallTimeout:  l.duration("ARCANE_MCP_CALL_TIMEOUT", 30*time.Second),
 		MaxJSONBytes: l.size("ARCANE_MCP_MAX_JSON_BYTES", 262144),
 		MaxTextBytes: l.size("ARCANE_MCP_MAX_TEXT_BYTES", 262144),
-		MaxInflight:  int(l.size("ARCANE_MCP_MAX_INFLIGHT", 8)),
+		MaxInflight:  l.count("ARCANE_MCP_MAX_INFLIGHT", 8, maxInflightLimit),
 	}
 	c.URL = l.baseURL("ARCANE_URL")
 
@@ -175,6 +178,20 @@ func (l *loader) size(name string, def int64) int64 {
 	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || n <= 0 {
 		l.fail(name, "must be a positive integer")
+		return def
+	}
+	return n
+}
+
+// count reads a small positive integer: 1 to limit.
+func (l *loader) count(name string, def, limit int) int {
+	raw := l.str(name, "")
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > limit {
+		l.fail(name, fmt.Sprintf("must be an integer from 1 to %d", limit))
 		return def
 	}
 	return n
