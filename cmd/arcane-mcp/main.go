@@ -12,8 +12,9 @@ import (
 var version = "dev"
 
 const (
-	exitOK    = 0
-	exitUsage = 2
+	exitOK      = 0
+	exitFailure = 1
+	exitUsage   = 2
 )
 
 func main() {
@@ -30,8 +31,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version":
 		fmt.Fprintf(stdout, "arcane-mcp %s\n", version)
 		return exitOK
+	case "tools":
+		return runTools(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "arcane-mcp: unknown command %q (known: version)\n", cmd)
+		fmt.Fprintf(stderr, "arcane-mcp: unknown command %q (known: version, tools)\n", cmd)
 		return exitUsage
 	}
 }
