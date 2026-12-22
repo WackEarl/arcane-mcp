@@ -4,11 +4,16 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Called by release.yml for version tags: the release only goes on when
+  # these jobs are green.
   workflow_call:
 
 permissions:
   contents: read
 
+# A new push to a pull request cancels the runs of the older commit. Every
+# other run (main, tags, the release's call of this workflow) gets its own
+# group and is never cancelled.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -32,6 +37,12 @@ jobs:
           fi
       - name: Tests (race)
         run: go test -race -count=1 ./...
+      - name: Fuzz the OpenAPI reference resolver (short)
+        run: go test -run '^$' -fuzz '^FuzzResolveRef$' -fuzztime 15s ./internal/openapi
+      - name: Fuzz the policy rule parser (short)
+        run: go test -run '^$' -fuzz '^FuzzParseRule$' -fuzztime 15s ./internal/policy
+      - name: Fuzz the redaction (short)
+        run: go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 15s ./internal/redact
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
@@ -45,3 +56,64 @@ jobs:
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.16.0
+      - name: Shell scripts
+        run: shellcheck contrib/*.sh
+
+  # Builds the image for amd64 and runs contrib/container-test.sh against it:
+  # the user, the read-only run with dropped capabilities, the image's own
+  # health check and the 401 on /mcp.
+  container-test:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: arcane-mcp:test
+          build-args: VERSION=${{ github.ref_name }}
+          cache-from: type=gha,scope=amd64
+          cache-to: type=gha,scope=amd64,mode=max
+      - name: Container test
+        run: contrib/container-test.sh arcane-mcp:test
+
+  # Builds the multi-arch image like the release does, pushes it to a
+  # throw-away registry on the runner (never to ghcr.io) and checks the pushed
+  # manifest: both linux/amd64 and linux/arm64 must be in it, and both images
+  # must start. Version tags build and push the real image in release.yml.
+  image:
+    needs: test
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    services:
+      registry:
+        image: registry:3.1.4@sha256:638d463b27fba27db23aede408d3460dbf887a5062d5035d05cfeea5505df1e7
+        ports:
+          - 5000:5000
+    env:
+      IMAGE: localhost:5000/arcane-mcp:ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: network=host # so that the builder can push to localhost:5000
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}
+          build-args: VERSION=${{ github.ref_name }}
+          cache-from: type=gha,scope=multiarch
+          cache-to: type=gha,scope=multiarch,mode=max
+      - name: The manifest has both platforms
+        run: contrib/check-platforms.sh "$IMAGE"
+      - name: Both images start
+        run: |
+          for platform in linux/amd64 linux/arm64; do
+            docker run --rm --platform "$platform" "$IMAGE" version
+          done
