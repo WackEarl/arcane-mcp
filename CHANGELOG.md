@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Mode `read-write-delete`.
+- A catalog of 27 tools: 17 write tools and 10 delete tools (all named `delete_*`).
+- `ARCANE_MCP_WRITE_TIMEOUT` as the time limit of write and delete tools.
+- Streaming answers and the multipart upload of `create_project` for the catalog tools.
+- Tests for every default denial, canary tests for the log output and an integration test with scoped API keys.
+
+### Changed
+
+- `read-write` now means the read tools and the 17 write tools; it no longer turns every permitted operation into a tool.
+- The value of every `envContent` key in an answer is always `***`.
+- Redaction also masks more secret names, URL passwords and flag values.
+- The tag `Groups` is denied by default.
+- `SPEC.md` is written in English.
+
+### Security
+
+- The README warns about the compose tools, which are effectively root, and about the tools that make Arcane contact other hosts.
+- `golang.org/x/sys` is updated to v0.44.0 (GO-2026-5024, Windows only, not called by this code).
+
 ## [0.1.0] - 2026-12-23
 
 ### Added
