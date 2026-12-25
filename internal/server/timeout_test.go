@@ -1,0 +1,80 @@
+package server
+
+import (
+	"context"
+	"log/slog"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/WackEarl/arcane-mcp/internal/policy"
+	"github.com/WackEarl/arcane-mcp/internal/tools"
+)
+
+// slowCaller answers after delay unless its context ends first.
+type slowCaller struct {
+	delay    time.Duration
+	canceled chan error
+}
+
+func (c slowCaller) Call(ctx context.Context, _ tools.Tool, _ map[string]any) (string, error) {
+	select {
+	case <-time.After(c.delay):
+		c.canceled <- ctx.Err()
+		return "finished", nil
+	case <-ctx.Done():
+		c.canceled <- ctx.Err()
+		return "canceled", nil
+	}
+}
+
+// A writing call may run longer than the read timeout of the HTTP server and
+// than the limit of a read call. This goes through Serve on a real listener,
+// where the deadlines of net/http apply.
+func TestServeLongWriteCallOutlivesReadTimeout(t *testing.T) {
+	t.Parallel()
+
+	caller := slowCaller{delay: 1500 * time.Millisecond, canceled: make(chan error, 1)}
+	srv, err := New(Options{
+		Table: mustTable(t), Caller: caller, Tokens: []string{canaryToken}, Mode: policy.ReadOnly,
+		CallTimeout: 200 * time.Millisecond, WriteCallTimeout: 5 * time.Second,
+		ReadTimeout: 300 * time.Millisecond, Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ln) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
+		Endpoint:             "http://" + ln.Addr().String() + "/mcp",
+		HTTPClient:           &http.Client{Transport: bearerTransport{canaryToken}},
+		MaxRetries:           -1,
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_containers", Arguments: map[string]any{"id": "0"}})
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if text := res.Content[0].(*mcp.TextContent).Text; text != "finished" {
+		t.Errorf("answer = %q, want the full answer", text)
+	}
+	if err := <-caller.canceled; err != nil {
+		t.Errorf("the request context ended: %v", err)
+	}
+}

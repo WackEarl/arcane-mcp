@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -42,9 +43,13 @@ type Options struct {
 	Tokens  []string
 	Mode    policy.Mode
 	Version string
-	// CallTimeout is the limit of one tool call; the write timeout of the
-	// HTTP server is this plus ten seconds.
-	CallTimeout time.Duration
+	// CallTimeout is the limit of one read call, WriteCallTimeout that of a
+	// writing or deleting one; the write timeout of the HTTP server is the
+	// longer of both plus ten seconds.
+	CallTimeout      time.Duration
+	WriteCallTimeout time.Duration
+	// ReadTimeout bounds reading a request; zero means 30 seconds.
+	ReadTimeout time.Duration
 	Logger      *slog.Logger
 }
 
@@ -196,8 +201,8 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      s.opts.CallTimeout + 10*time.Second,
+		ReadTimeout:       cmp.Or(s.opts.ReadTimeout, 30*time.Second),
+		WriteTimeout:      max(s.opts.CallTimeout, s.opts.WriteCallTimeout) + 10*time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },

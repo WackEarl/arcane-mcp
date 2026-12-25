@@ -22,6 +22,12 @@ import (
 // MinTokenLen is the shortest Bearer token that is accepted.
 const MinTokenLen = 32
 
+// Bounds of ARCANE_MCP_WRITE_TIMEOUT.
+const (
+	minWriteTimeout = time.Second
+	maxWriteTimeout = 10 * time.Minute
+)
+
 // maxInflightLimit bounds ARCANE_MCP_MAX_INFLIGHT.
 const maxInflightLimit = 1024
 
@@ -64,8 +70,10 @@ type Config struct {
 	PolicyFile string
 	SpecFile   string
 
-	SpecWait     time.Duration
-	CallTimeout  time.Duration
+	SpecWait    time.Duration
+	CallTimeout time.Duration
+	// WriteTimeout is the limit of one call of a writing or deleting tool.
+	WriteTimeout time.Duration
 	MaxJSONBytes int64
 	MaxTextBytes int64
 	MaxInflight  int
@@ -101,6 +109,7 @@ func Load(env Env) (*Config, error) {
 		SpecFile:     l.str("ARCANE_MCP_SPEC_FILE", ""),
 		SpecWait:     l.duration("ARCANE_MCP_SPEC_WAIT", 120*time.Second),
 		CallTimeout:  l.duration("ARCANE_MCP_CALL_TIMEOUT", 30*time.Second),
+		WriteTimeout: l.duration("ARCANE_MCP_WRITE_TIMEOUT", 90*time.Second),
 		MaxJSONBytes: l.size("ARCANE_MCP_MAX_JSON_BYTES", 262144),
 		MaxTextBytes: l.size("ARCANE_MCP_MAX_TEXT_BYTES", 262144),
 		MaxInflight:  l.count("ARCANE_MCP_MAX_INFLIGHT", 8, maxInflightLimit),
@@ -109,9 +118,12 @@ func Load(env Env) (*Config, error) {
 
 	mode, err := policy.ParseMode(l.str("ARCANE_MCP_MODE", string(policy.ReadOnly)))
 	if err != nil {
-		l.fail("ARCANE_MCP_MODE", "must be read-only or read-write")
+		l.errs = append(l.errs, fmt.Errorf("%w: ARCANE_MCP_MODE: %w", ErrInvalid, err))
 	}
 	c.Mode = mode
+	if c.WriteTimeout < minWriteTimeout || c.WriteTimeout > maxWriteTimeout {
+		l.fail("ARCANE_MCP_WRITE_TIMEOUT", "must be between 1s and 10m")
+	}
 
 	if err := c.LogLevel.UnmarshalText([]byte(l.str("ARCANE_MCP_LOG_LEVEL", "info"))); err != nil {
 		l.fail("ARCANE_MCP_LOG_LEVEL", "must be debug, info, warn or error")

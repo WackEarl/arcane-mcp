@@ -73,7 +73,7 @@ func Serve(ctx context.Context, env config.Env, version string, stderr io.Writer
 	}
 	client, err := upstream.New(upstream.Options{
 		BaseURL: cfg.URL, Prefix: upstream.Prefix(doc.BasePath), APIKey: cfg.APIKey.Reveal(),
-		Mode: cfg.Mode, CAPEM: cfg.CAPEM, CallTimeout: cfg.CallTimeout,
+		Mode: cfg.Mode, CAPEM: cfg.CAPEM, CallTimeout: cfg.CallTimeout, WriteTimeout: cfg.WriteTimeout,
 		MaxJSONBytes: cfg.MaxJSONBytes, MaxTextBytes: cfg.MaxTextBytes, MaxInflight: cfg.MaxInflight,
 		Version: version, Redactor: redact.New(secrets, pol.RedactPatterns()),
 	})
@@ -83,7 +83,7 @@ func Serve(ctx context.Context, env config.Env, version string, stderr io.Writer
 	}
 	srv, err := server.New(server.Options{
 		Table: table, Caller: client, Tokens: tokens, Mode: cfg.Mode,
-		Version: version, CallTimeout: cfg.CallTimeout, Logger: log,
+		Version: version, CallTimeout: cfg.CallTimeout, WriteCallTimeout: cfg.WriteTimeout, Logger: log,
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, "arcane-mcp:", err)
