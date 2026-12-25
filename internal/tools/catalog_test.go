@@ -176,12 +176,17 @@ func TestCatalogSchemas(t *testing.T) {
 		"pull_image":       {"imageName", "tag"},
 		"check_images":     {"imageRefs"},
 		"create_volume":    {"driver", "labels", "name", "options"},
+		"update_project":   {"composeContent", "envContent", "expectedComposeHash", "name", "overrideContent", "restoreRevisionId"},
 	} {
 		body := bodySchema(t, tbl, name)
 		props, _ := body["properties"].(map[string]any)
 		if diff := cmp.Diff(want, keys(props)); diff != "" {
 			t.Errorf("%s body (-want +got):\n%s", name, diff)
 		}
+	}
+	override, _ := bodySchema(t, tbl, "update_project")["properties"].(map[string]any)["overrideContent"].(map[string]any)
+	if text, _ := override["description"].(string); !strings.Contains(text, "Must not be empty") {
+		t.Errorf("overrideContent does not name the restriction: %q", text)
 	}
 	if req := bodySchema(t, tbl, "create_volume")["required"]; req != nil {
 		t.Errorf("create_volume requires %v", req)

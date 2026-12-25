@@ -72,6 +72,7 @@ The write and delete tools are a fixed list, not the rest of the API: there is n
 
 - A tool that acts longer than 30 seconds (pull, deploy) has `ARCANE_MCP_WRITE_TIMEOUT`. The streaming tools answer `"status":"running"` with an `activityId` when the time is up; the operation goes on in Arcane and is followed with `get_activity`. Make sure the time limit of your MCP client is longer than the write timeout.
 - `recreateVolumes`, `removeOrphans`, `build` and registry credentials cannot be passed to the tools; pulls use the registries stored in Arcane.
+- `update_project` cannot delete the override file: `removeOverride` and an empty `overrideContent` are refused.
 - The value of every `envContent` key in an answer is replaced by `***`.
 
 ### Permissions of the API key

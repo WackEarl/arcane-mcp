@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Security
 
 - `deploy_project` and `redeploy_project` refuse the field `build`.
+- `update_project` refuses `removeOverride` and an empty `overrideContent`, which would delete the override file without the delete mode.
 - The README warns about the compose tools, which are effectively root, and about the tools that make Arcane contact other hosts.
 - `golang.org/x/sys` is updated to v0.44.0 (GO-2026-5024, Windows only, not called by this code).
 

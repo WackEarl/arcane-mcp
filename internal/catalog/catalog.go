@@ -25,6 +25,9 @@ type Entry struct {
 	// Forbidden are body fields that are not in the schema and that a call
 	// may not carry.
 	Forbidden []string
+	// NonBlank are string fields of the body that a call may leave out but
+	// not send empty, because Arcane deletes something then.
+	NonBlank []string
 	// NoBody drops the request body of the operation.
 	NoBody bool
 	// Stream marks an operation that answers with application/x-json-stream.
@@ -42,6 +45,11 @@ var (
 	deployForbidden = []string{"recreateVolumes", "removeOrphans", "build"}
 	pullForbidden   = []string{"auth", "credentials"}
 	checkForbidden  = []string{"credentials"}
+
+	// An update with removeOverride, or with a blank overrideContent,
+	// deletes the override file of the project.
+	updateForbidden = []string{"removeOverride"}
+	updateNonBlank  = []string{"overrideContent"}
 )
 
 const (
@@ -63,7 +71,7 @@ var entries = []Entry{
 	{Name: "pull_project_images", Class: w, OperationID: "deploy-project", Action: "pull", NoBody: true, Stream: true, Permission: "projects:deploy", Effect: "Pull the images of a project."},
 	{Name: "restart_project", Class: w, OperationID: "project-action", Action: "restart", Permission: "projects:restart", Effect: "Restart a project or the named services."},
 	{Name: "update_project_services", Class: w, OperationID: "project-action", Action: "updateservices", Permission: "projects:update", Effect: "Recreate services of a project with new images."},
-	{Name: "update_project", Class: w, OperationID: "update-project", Permission: "projects:update", Effect: "Change the compose file, env file or name of a project. Arbitrary compose content amounts to root on the Docker host."},
+	{Name: "update_project", Class: w, OperationID: "update-project", Forbidden: updateForbidden, NonBlank: updateNonBlank, Permission: "projects:update", Effect: "Change the compose file, env file or name of a project. Arbitrary compose content amounts to root on the Docker host."},
 	{Name: "create_project", Class: w, OperationID: "create-project", Multipart: true, Permission: "projects:create", Effect: "Create a compose project. Arbitrary compose content amounts to root on the Docker host."},
 	{Name: "create_network", Class: w, OperationID: "create-network", Permission: "networks:create", Effect: "Create a network."},
 	{Name: "create_volume", Class: w, OperationID: "create-volume", Permission: "volumes:create", Effect: "Create a volume."},
@@ -85,6 +93,7 @@ func Entries() []Entry {
 	out := slices.Clone(entries)
 	for i := range out {
 		out[i].Forbidden = slices.Clone(out[i].Forbidden)
+		out[i].NonBlank = slices.Clone(out[i].NonBlank)
 	}
 	return out
 }

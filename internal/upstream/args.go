@@ -142,10 +142,17 @@ func buildRequest(tool tools.Tool, args map[string]any) (request, error) {
 				return req, argErr("argument \"body\" must be an object")
 			}
 			// Without regard to case: Arcane matches field names that way.
-			for field := range obj {
+			for field, value := range obj {
 				for _, banned := range tool.Forbidden {
 					if strings.EqualFold(field, banned) {
 						return req, argErr("body field %q is not allowed", banned)
+					}
+				}
+				// Every spelling counts, the same blank rule as in Arcane.
+				for _, name := range tool.NonBlank {
+					text, isText := value.(string)
+					if strings.EqualFold(field, name) && isText && strings.TrimSpace(text) == "" {
+						return req, argErr("body field %q must not be empty", name)
 					}
 				}
 			}

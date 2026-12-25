@@ -223,6 +223,7 @@ func TestCatalogForbiddenFields(t *testing.T) {
 		{"redeploy_project", "removeOrphans", project, []string{"recreateVolumes", "REMOVEORPHANS"}},
 		{"deploy_project", "build", project, []string{"Build"}},
 		{"redeploy_project", "build", project, []string{"BUILD"}},
+		{"update_project", "removeOverride", project, []string{"RemoveOverride"}},
 		{"pull_image", "auth", args{"id": "0"}, []string{"Auth"}},
 		{"pull_image", "credentials", args{"id": "0"}, []string{"Credentials"}},
 		{"check_images", "credentials", args{"id": "0", "action": "all"}, []string{"CREDENTIALS"}},
@@ -237,6 +238,39 @@ func TestCatalogForbiddenFields(t *testing.T) {
 				if !strings.Contains(msg, "is not allowed") || strings.Contains(msg, secret) {
 					t.Errorf("%s: message = %q", field, msg)
 				}
+			}
+		})
+	}
+}
+
+func TestUpdateProjectRejectsEmptyOverride(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name    string
+		body    args
+		refused bool
+	}{
+		{"empty", args{"overrideContent": ""}, true},
+		{"blank", args{"overrideContent": " \n\t"}, true},
+		{"other case", args{"OverrideContent": ""}, true},
+		{"second spelling", args{"overrideContent": "services: {}", "OverrideContent": ""}, true},
+		{"content", args{"overrideContent": "services: {}"}, false},
+		{"absent", args{"name": "n"}, false},
+		{"null", args{"overrideContent": nil}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCatalogFake(t, policy.ReadWrite, nil, nil)
+			a := args{"id": "0", "projectId": "p1", "body": tt.body}
+			if tt.refused {
+				if msg := refused(t, f, "update_project", a); msg != `body field "overrideContent" must not be empty` {
+					t.Errorf("message = %q", msg)
+				}
+				return
+			}
+			if _, err := f.call(t, "update_project", a); err != nil || len(f.requests()) != 1 {
+				t.Errorf("err = %v, %d requests, want 1", err, len(f.requests()))
 			}
 		})
 	}

@@ -58,6 +58,8 @@ type Tool struct {
 	Class     policy.Class
 	Action    string
 	Forbidden []string
+	// NonBlank are body fields that must not be sent empty.
+	NonBlank  []string
 	NoBody    bool
 	Stream    bool
 	Multipart bool
@@ -205,6 +207,7 @@ func catalogTools(doc *openapi.Document, pol *policy.Policy, owner map[string]op
 			Class:       e.Class,
 			Action:      e.Action,
 			Forbidden:   e.Forbidden,
+			NonBlank:    e.NonBlank,
 			NoBody:      e.NoBody,
 			Stream:      e.Stream,
 			Multipart:   e.Multipart,
@@ -237,6 +240,11 @@ func catalogSchema(e catalog.Entry, op openapi.Operation) (map[string]any, error
 	if fields, ok := body["properties"].(map[string]any); ok {
 		for _, name := range e.Forbidden {
 			delete(fields, name)
+		}
+		for _, name := range e.NonBlank {
+			if field, ok := fields[name].(map[string]any); ok {
+				field["description"] = "Must not be empty or blank, that would delete the file. Leave the field out to keep it."
+			}
 		}
 	}
 	props, _ := schema["properties"].(map[string]any)
