@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -11,19 +12,28 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
+	"github.com/WackEarl/arcane-mcp/internal/catalog"
 	"github.com/WackEarl/arcane-mcp/internal/policy"
 	"github.com/WackEarl/arcane-mcp/internal/redact"
 	"github.com/WackEarl/arcane-mcp/internal/tools"
 )
 
-// ErrReadOnly is returned by Do for any method other than GET and HEAD when
-// the client is read-only. It is the second layer behind the tool table.
-var ErrReadOnly = errors.New("read-only mode")
+// The client refuses what the mode does not allow, whatever the tool table
+// says: the second layer behind it.
+var (
+	// ErrReadOnly: any method other than GET and HEAD in read-only mode.
+	ErrReadOnly = errors.New("read-only mode")
+	// ErrMode: a delete tool below read-write-delete, or a writing request
+	// that no catalog tool stands for.
+	ErrMode = errors.New("the mode does not allow this operation")
+)
 
 const (
 	// maxErrorBody bounds what is read of a failing response.
@@ -54,7 +64,10 @@ type Options struct {
 	// CAPEM adds CA certificates for an https manager.
 	CAPEM []byte
 
-	CallTimeout  time.Duration
+	CallTimeout time.Duration
+	// WriteTimeout is the limit of a writing or deleting call; zero means
+	// CallTimeout.
+	WriteTimeout time.Duration
 	MaxJSONBytes int64
 	MaxTextBytes int64
 	MaxInflight  int
@@ -82,6 +95,7 @@ type Client struct {
 	sem     chan struct{}
 	red     *redact.Redactor
 	timeout time.Duration
+	write   time.Duration
 	maxJSON int64
 	maxText int64
 }
@@ -111,6 +125,7 @@ func New(o Options) (*Client, error) {
 		sem:     make(chan struct{}, inflight),
 		red:     red,
 		timeout: o.CallTimeout,
+		write:   cmp.Or(o.WriteTimeout, o.CallTimeout),
 		maxJSON: o.MaxJSONBytes,
 		maxText: o.MaxTextBytes,
 	}, nil
@@ -120,23 +135,60 @@ func New(o Options) (*Client, error) {
 // text. Every error is a *ArgError or a *CallError whose message can be shown
 // to the MCP client.
 func (c *Client) Call(ctx context.Context, tool tools.Tool, args map[string]any) (string, error) {
-	req, err := buildRequest(tool.Op, args)
+	req, err := buildRequest(tool, args)
 	if err != nil {
 		return "", err
 	}
-	return c.Do(ctx, req.method, req.path, req.query, req.body)
+	return c.send(ctx, req)
 }
 
-// Do sends one request. path is the escaped API path without the prefix.
-// In read-only mode it refuses every method except GET and HEAD, whatever
-// the tool table says.
+// Do sends one read request. path is the escaped API path without the prefix.
+// It refuses every method except GET and HEAD: writing goes through Call with
+// a catalog tool.
 func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body []byte) (string, error) {
-	if c.mode != policy.ReadWrite && method != http.MethodGet && method != http.MethodHead {
-		return "", callErr("%v", ErrReadOnly)
+	return c.send(ctx, request{method: method, path: path, query: query, body: body})
+}
+
+// classOf is the class of a tool. The catalog has the last word on its names,
+// so that a wrong tool table cannot turn a delete tool into a writing one.
+func classOf(tool tools.Tool) policy.Class {
+	for _, e := range catalog.Entries() {
+		if e.Name == tool.Name {
+			return e.Class
+		}
+	}
+	return tool.Class
+}
+
+// permit checks a request against the mode before anything is sent.
+func (c *Client) permit(r request) error {
+	read := r.method == http.MethodGet || r.method == http.MethodHead
+	class := r.class
+	if r.method == http.MethodDelete && class != policy.ClassRead {
+		class = policy.ClassDelete
+	}
+	switch {
+	case class == policy.ClassRead && read:
+		return nil
+	case class != policy.ClassRead && c.mode.Allows(class):
+		return nil
+	case c.mode != policy.ReadWrite && c.mode != policy.ReadWriteDelete:
+		return ErrReadOnly
+	}
+	return ErrMode
+}
+
+func (c *Client) send(ctx context.Context, r request) (string, error) {
+	if err := c.permit(r); err != nil {
+		return "", callErr("%v", err)
 	}
 
+	timeout := c.timeout
+	if r.class != policy.ClassRead {
+		timeout = c.write
+	}
 	// The time spent waiting for a slot counts against the call's limit.
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	select {
 	case c.sem <- struct{}{}:
@@ -145,33 +197,49 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		return "", callErr("Arcane busy: %s", ctxReason(ctx))
 	}
 
-	raw := c.base + c.prefix + path
-	if len(query) > 0 {
-		raw += "?" + query.Encode()
+	raw := c.base + c.prefix + r.path
+	if len(r.query) > 0 {
+		raw += "?" + r.query.Encode()
 	}
 	var rd io.Reader
-	if body != nil {
-		rd = bytes.NewReader(body)
+	if r.body != nil {
+		rd = bytes.NewReader(r.body)
 	}
-	hreq, err := http.NewRequestWithContext(ctx, method, raw, rd)
+	// Whether Arcane got the whole request: a stream that runs out of time
+	// after that is still running there.
+	var sent atomic.Bool
+	trace := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) { sent.Store(info.Err == nil) },
+	})
+	hreq, err := http.NewRequestWithContext(trace, r.method, raw, rd)
 	if err != nil {
 		return "", callErr("cannot build the request")
 	}
 	hreq.Header.Set("X-API-Key", c.apiKey)
-	hreq.Header.Set("Accept", "application/json, text/plain")
+	accept := "application/json, text/plain"
+	if r.stream {
+		accept = jsonStream + ", " + accept
+	}
+	hreq.Header.Set("Accept", accept)
 	hreq.Header.Set("User-Agent", c.agent)
-	if body != nil {
-		hreq.Header.Set("Content-Type", "application/json")
+	if r.body != nil {
+		hreq.Header.Set("Content-Type", cmp.Or(r.contentType, "application/json"))
 	}
 
 	resp, err := c.http.Do(hreq)
 	if err != nil {
+		if r.stream && sent.Load() && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return stillRunning(streamResult{})
+		}
 		return "", callErr("Arcane unreachable: %s", ctxReasonOr(ctx, "connection failed"))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return "", c.statusError(resp)
+	}
+	if r.stream && mediaType(resp) == jsonStream {
+		return c.readStream(ctx, resp.Body)
 	}
 	return c.success(ctx, resp)
 }
@@ -260,14 +328,19 @@ func readTail(r io.Reader, limit int64) ([]byte, int64, error) {
 	return buf, total, nil
 }
 
-// statusError turns a non-2xx response into a call error.
-func (c *Client) statusError(resp *http.Response) error {
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
-	msg := errorMessage(data)
+// shorten redacts an error message of Arcane and bounds its length.
+func (c *Client) shorten(msg string) string {
 	msg = c.red.Text(msg)
 	if utf8.RuneCountInString(msg) > maxErrorMessage {
 		msg = string([]rune(msg)[:maxErrorMessage])
 	}
+	return msg
+}
+
+// statusError turns a non-2xx response into a call error.
+func (c *Client) statusError(resp *http.Response) error {
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+	msg := c.shorten(errorMessage(data))
 	text := fmt.Sprintf("Arcane HTTP %d", resp.StatusCode)
 	if msg != "" {
 		text += ": " + msg
