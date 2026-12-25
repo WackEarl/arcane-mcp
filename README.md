@@ -62,7 +62,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://arcane-mcp:8080/mcp   # 401 with
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `ARCANE_URL` | yes |  | Manager base URL without `/api` |
+| `ARCANE_URL` | yes |  | Manager base URL without `/api`. The host always comes from here; the path prefix is the path part of `servers[0].url` in the spec (`/api` if empty or `/`), so a manager whose `ARCANE_APP_URL` has a path needs its public URL here, or an `ARCANE_APP_URL` without a path |
 | `ARCANE_API_KEY_FILE` | yes |  | File with the Arcane API key; sent as `X-API-Key` |
 | `ARCANE_MCP_TOKEN_FILE` | yes |  | File with Bearer tokens, one per line (rotation), each at least 32 characters |
 | `ARCANE_MCP_LISTEN` | no | `:8080` | Listen address |
