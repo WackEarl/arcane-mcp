@@ -15,17 +15,22 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/WackEarl/arcane-mcp/internal/app"
+	"github.com/WackEarl/arcane-mcp/internal/catalog"
 	"github.com/WackEarl/arcane-mcp/internal/config"
+	"github.com/WackEarl/arcane-mcp/internal/policy"
 )
 
 const token = "integration-token-0123456789abcdefghij"
@@ -52,6 +57,12 @@ func requireEnv(t *testing.T, name string) string {
 // a connected MCP client session.
 func startService(t *testing.T) *mcp.ClientSession {
 	t.Helper()
+	return startServiceWith(t, nil)
+}
+
+// startServiceWith is startService with settings that replace the defaults.
+func startServiceWith(t *testing.T, override map[string]string) *mcp.ClientSession {
+	t.Helper()
 	url := requireEnv(t, "ARCANE_URL")
 	keyFile := requireEnv(t, "ARCANE_API_KEY_FILE")
 	tokenFile := filepath.Join(t.TempDir(), "token")
@@ -65,6 +76,7 @@ func startService(t *testing.T) *mcp.ClientSession {
 		"ARCANE_MCP_LISTEN":     "127.0.0.1:0",
 		"ARCANE_MCP_SPEC_WAIT":  "60s",
 	}
+	maps.Copy(vars, override)
 	env := config.OSEnv()
 	env.Lookup = func(k string) (string, bool) { v, ok := vars[k]; return v, ok }
 
@@ -272,4 +284,212 @@ func (l *logBuffer) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
+}
+
+// scopedKey creates an API key that holds the permissions of the catalog
+// tools of one class on environment 0 (the manager adds what they require)
+// and returns a file that holds it.
+func scopedKey(t *testing.T, name string, class policy.Class) string {
+	t.Helper()
+	admin, err := os.ReadFile(requireEnv(t, "ARCANE_API_KEY_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type grant struct {
+		EnvironmentID string `json:"environmentId"`
+		Permission    string `json:"permission"`
+	}
+	var grants []grant
+	seen := map[string]bool{}
+	for _, e := range catalog.Entries() {
+		if e.Class == class && !seen[e.Permission] {
+			seen[e.Permission] = true
+			grants = append(grants, grant{"0", e.Permission})
+		}
+	}
+	body := toJSON(t, map[string]any{"name": name, "permissions": grants})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+		requireEnv(t, "ARCANE_URL")+"/api/apikeys", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-API-Key", strings.TrimSpace(string(admin)))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		Data struct {
+			Key string `json:"key"`
+		} `json:"data"`
+	}
+	if resp.StatusCode > 299 || json.Unmarshal(raw, &created) != nil || created.Data.Key == "" {
+		// The body of a success holds the key, so only a refusal is printed.
+		if resp.StatusCode > 299 {
+			t.Fatalf("create a scoped key: HTTP %d: %.500s", resp.StatusCode, raw)
+		}
+		t.Fatalf("create a scoped key: HTTP %d, no key in the answer", resp.StatusCode)
+	}
+	file := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(file, []byte(created.Data.Key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// ok calls a tool that has to succeed.
+func ok(t *testing.T, s *mcp.ClientSession, name string, args map[string]any) string {
+	t.Helper()
+	out, isErr := call(t, s, name, args)
+	if isErr {
+		t.Errorf("%s: %.600s", name, out)
+	}
+	return out
+}
+
+// idByName returns the id of the first object whose name fields hold name.
+func idByName(t *testing.T, text, name string) string {
+	t.Helper()
+	for _, o := range objects(t, text) {
+		if id := stringField(o, "id"); id != "" && strings.Contains(nameFields(t, o)+toJSON(t, o["repoTags"])+stringField(o, "repo"), name) {
+			return id
+		}
+	}
+	t.Fatalf("%q is not in the answer: %.800s", name, text)
+	return ""
+}
+
+func env0(kv ...any) map[string]any {
+	args := map[string]any{"id": "0"}
+	for i := 0; i+1 < len(kv); i += 2 {
+		args[kv[i].(string)] = kv[i+1]
+	}
+	return args
+}
+
+// TestIntegrationWriteDelete runs the write and delete tools with API keys
+// that hold only the permissions the tools document. The subtests build on
+// each other and run in order.
+func TestIntegrationWriteDelete(t *testing.T) {
+	const compose = "services:\n  web:\n    image: alpine:3.22\n    command: sleep 3600\n    stop_grace_period: 1s\n"
+	mode := string(policy.ReadWriteDelete)
+	admin := startServiceWith(t, map[string]string{"ARCANE_MCP_MODE": mode})
+	wKey := scopedKey(t, "amcp-it-w", policy.ClassWrite)
+	dKey := scopedKey(t, "amcp-it-d", policy.ClassDelete)
+	w := startServiceWith(t, map[string]string{"ARCANE_MCP_MODE": mode, "ARCANE_API_KEY_FILE": wKey})
+
+	projects := map[string]string{}
+	var networkID string
+	containerOf := func(t *testing.T, project string) string {
+		t.Helper()
+		return idByName(t, ok(t, admin, "list_containers", env0()), project+"-web")
+	}
+
+	if !t.Run("grants-w", func(t *testing.T) {
+		networkID = idByName(t, ok(t, admin, "list_networks", env0()), "bridge")
+		ok(t, w, "create_network", env0("body", map[string]any{"name": "amcp-it-net"}))
+		networkID = idByName(t, ok(t, admin, "list_networks", env0()), "amcp-it-net")
+		ok(t, w, "create_volume", env0("body", map[string]any{"name": "amcp-it-vol"}))
+		for _, name := range []string{"amcp-it", "amcp-it-two"} {
+			out := ok(t, w, "create_project", env0("name", name, "composeContent", compose))
+			projects[name] = idByName(t, out, name)
+			ok(t, w, "deploy_project", env0("projectId", projects[name], "body", map[string]any{}))
+		}
+		p := env0("projectId", projects["amcp-it"])
+		ok(t, w, "update_project", env0("projectId", projects["amcp-it"], "body",
+			map[string]any{"composeContent": compose + "    labels:\n      amcp: it\n"}))
+		ok(t, w, "pull_project_images", p)
+		ok(t, w, "redeploy_project", env0("projectId", projects["amcp-it"], "body", map[string]any{}))
+		ok(t, w, "restart_project", p)
+		ok(t, w, "update_project_services", env0("projectId", projects["amcp-it"], "services", []any{"web"}))
+
+		for _, name := range []string{"stop_container", "start_container", "restart_container", "redeploy_container", "update_container"} {
+			// Recreating a container changes its id.
+			ok(t, w, name, env0("containerId", containerOf(t, "amcp-it")))
+		}
+		ok(t, w, "pull_image", env0("body", map[string]any{"imageName": "hello-world", "tag": "latest"}))
+		ok(t, w, "check_images", env0("action", "batch", "body", map[string]any{"imageRefs": []any{"alpine:3.22"}}))
+		ok(t, w, "sync_environment", env0())
+	}) {
+		t.FailNow()
+	}
+
+	t.Run("d-denied-without-d-grants", func(t *testing.T) {
+		targets := map[string]map[string]any{
+			"delete_container":          env0("containerId", containerOf(t, "amcp-it-two")),
+			"delete_image":              env0("imageId", "hello-world"),
+			"delete_volume":             env0("volumeName", "amcp-it-vol"),
+			"delete_network":            env0("networkId", networkID),
+			"delete_project":            env0("projectId", projects["amcp-it"], "body", map[string]any{}),
+			"delete_project_deployment": env0("projectId", projects["amcp-it"]),
+			"delete_unused_images":      env0("body", map[string]any{}),
+			"delete_unused_networks":    env0(),
+			"delete_unused_volumes":     env0(),
+			"delete_unused_resources":   env0("body", map[string]any{}),
+		}
+		for _, e := range catalog.Entries() {
+			if e.Class != policy.ClassDelete {
+				continue
+			}
+			out, isErr := call(t, w, e.Name, targets[e.Name])
+			if !isErr || !strings.Contains(out, "Arcane HTTP 403") {
+				t.Errorf("%s without the grant: error=%v %.400s", e.Name, isErr, out)
+			}
+		}
+	})
+
+	t.Run("grants-d", func(t *testing.T) {
+		d := startServiceWith(t, map[string]string{"ARCANE_MCP_MODE": mode, "ARCANE_API_KEY_FILE": dKey})
+		ok(t, d, "delete_container", env0("containerId", containerOf(t, "amcp-it-two"), "force", true))
+		ok(t, d, "delete_project_deployment", env0("projectId", projects["amcp-it"]))
+		for _, name := range []string{"amcp-it", "amcp-it-two"} {
+			ok(t, d, "delete_project", env0("projectId", projects[name], "body", map[string]any{"removeFiles": true}))
+		}
+		ok(t, d, "delete_network", env0("networkId", networkID))
+		ok(t, d, "delete_volume", env0("volumeName", "amcp-it-vol"))
+		image := idByName(t, ok(t, admin, "list_images", env0()), "hello-world")
+		ok(t, d, "delete_image", env0("imageId", image, "force", true))
+		ok(t, d, "delete_unused_images", env0("body", map[string]any{}))
+		ok(t, d, "delete_unused_networks", env0())
+		ok(t, d, "delete_unused_volumes", env0())
+		ok(t, d, "delete_unused_resources", env0("body", map[string]any{}))
+	})
+
+	t.Run("stream-continues", func(t *testing.T) {
+		short := startServiceWith(t, map[string]string{
+			"ARCANE_MCP_MODE": mode, "ARCANE_API_KEY_FILE": wKey, "ARCANE_MCP_WRITE_TIMEOUT": "1s",
+		})
+		// A large image that the runner does not have yet.
+		out := ok(t, short, "pull_image", env0("body", map[string]any{"imageName": "python", "tag": "3.13-bookworm"}))
+		var res struct{ Status, ActivityID string }
+		if err := json.Unmarshal([]byte(out), &res); err != nil || res.Status != "running" || res.ActivityID == "" {
+			t.Fatalf("want a running operation with an activityId: %.600s", out)
+		}
+		deadline := time.Now().Add(120 * time.Second)
+		status := ""
+		for {
+			for _, o := range objects(t, ok(t, admin, "get_activity", env0("activityId", res.ActivityID))) {
+				if stringField(o, "id") == res.ActivityID {
+					status = stringField(o, "status")
+				}
+			}
+			if (status != "" && status != "running" && status != "queued") || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(3 * time.Second)
+		}
+		if status != "success" {
+			t.Errorf("status of the activity = %q, want success", status)
+		}
+		// Recorded for the documentation: who Arcane names as the actor.
+		for _, name := range []string{"list_activities", "list_events"} {
+			t.Logf("%s names the key amcp-it-w: %v", name, strings.Contains(ok(t, admin, name, env0()), "amcp-it-w"))
+		}
+	})
 }
