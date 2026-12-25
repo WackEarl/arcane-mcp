@@ -402,6 +402,26 @@ func TestRedactInAnswers(t *testing.T) {
 	}
 }
 
+func TestRedactContainerConfigEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	e := start(t, setup{handler: jsonOK(`[{"Config":{"Env":["DB_PASS=hunter2","JWT_KEY=hunter2","SMTP_PWD=hunter2",` +
+		`"DATABASE_URL=postgres://u:hunter2@h/db","PATH=/bin"],"Cmd":["redis-server","--requirepass","hunter2"]},` +
+		`"Labels":{"x-api-key":"hunter2"}}]`)})
+	out, isErr := call(t, e.connect(t, canaryToken), "list_containers", map[string]any{"id": "0"})
+	if isErr {
+		t.Fatal(out)
+	}
+	if strings.Contains(out, "hunter2") {
+		t.Errorf("answer leaks the password: %s", out)
+	}
+	for _, want := range []string{"PATH=/bin", "DB_PASS=***", "postgres://u:***@h/db", `"--requirepass","***"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("answer lacks %q: %s", want, out)
+		}
+	}
+}
+
 // secretFree fails if text contains the canary key or a canary token.
 func secretFree(t *testing.T, what, text string) {
 	t.Helper()
