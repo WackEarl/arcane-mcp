@@ -6,19 +6,20 @@ This file records what was decided on purpose. The source of truth for names and
 
 - arcane-mcp reads `<ARCANE_URL>/api/openapi.json` (OpenAPI 3.1.0). **The endpoint is public and needs no key** (Arcane `SpecRoutes`, `EndpointAccessPublic`; confirmed in CI against the real manager v3.4.2). arcane-mcp first fetches the spec without a key and sends it only after 401/403.
 - Fixture: `testdata/openapi-v3.4.2.json.gz`, JSON sha256 `22ac5dbf763217acde913ccff22db8fbcb7903aa7818b42a13295294f22f043e`. Origin: artifact `live.json` of CI run 51087248064, recorded from a real manager `ghcr.io/getarcaneapp/manager:v3.4.2` (digest `sha256:1456af39f66f051633a6d8fd1cbab8f8650464ebb2aff14137270604fc1c5e0c`). The CLI variant (`./arcane openapi`) differs only in `servers[0].url` (`http://localhost:/api`).
-- `servers[0].url` of the real spec is `<ARCANE_APP_URL>/api`; arcane-mcp uses `ARCANE_URL` + `/api` and ignores the server entry.
+- `servers[0].url` of the real spec is `<ARCANE_APP_URL>/api`. The **host** always comes from `ARCANE_URL`; the **path prefix** is the path part of `servers[0].url` (`/api` if empty or `/`). If the manager's `ARCANE_APP_URL` has a path (for example `https://host/arcane`), the spec says `/arcane/api` and that prefix does not fit direct access to `:3552`: then point `ARCANE_URL` at the public URL, or run `ARCANE_APP_URL` without a path.
 - Tool name = `operationId` in snake_case (at most 64 characters, otherwise shortened with a hash). Collisions are a start-up error (exit 2).
 - `$ref` are resolved inline (depth at most 8, cycles become `{}`).
-- Operations with a non-JSON request body (multipart, octet stream) are skipped.
+- Operations with a non-JSON request body (multipart, octet stream) are skipped; `create_project` of the catalog is the exception (see below).
 
 ## Default policy v1
 
 Order: mode, hard exclusions, default denials, allow list, deny list (deny wins). `unsafe_allow` only lifts default denials and then also counts as allow.
 
-- **Mode read-only** permits only `GET`. Deviation from the wording of the ticket: `HEAD` is left out, so that criterion 02 (no non-GET) comes to 0; HEAD operations have no body.
+- **Modes:** `read-only` (default), `read-write`, `read-write-delete`. In every mode the policy lets only `GET` operations become tools; writing and deleting tools come from the catalog below. **Read-only** has no others. Deviation from the wording of the ticket: `HEAD` is left out, so that criterion 02 (no non-GET) comes to 0; HEAD operations have no body.
 - **Hard exclusions:** operations with `text/event-stream`; path segments `ws`, `websocket`, `stream`, `attach`, `exec`, `shell`, `terminal`, `console`.
 - **Allowed tags:** Containers, Projects, Images, Volumes, Networks, Environments, Events, System, Image Updates, Vulnerabilities, Activities, Health, Version.
-- **Default denials (tags):** Users, Roles, API Keys, Auth, OIDC, Passkeys, MFA, Settings, System Backups, S3 Destinations, Federated Credentials, Variables, Container Registries, Notifications, Webhooks, Customize, Mobile Push, Uploads, Builds, Project Workspace, Volume Workspace, Volume Backup, Application Images, Swarm, GitOps Syncs, Templates, Diagnostics, JobSchedules. **In addition**, after checking the real spec: Project Backup, Build Workspace, Enrollment, Git Repositories, Playwright.
+- **Default denials (tags):** Users, Roles, API Keys, Auth, OIDC, Passkeys, MFA, Settings, System Backups, S3 Destinations, Federated Credentials, Variables, Container Registries, Notifications, Webhooks, Customize, Mobile Push, Uploads, Builds, Project Workspace, Volume Workspace, Volume Backup, Application Images, Swarm, GitOps Syncs, Templates, Diagnostics, JobSchedules, Groups (RBAC groups, with write access to membership and roles). **In addition**, after checking the real spec: Project Backup, Build Workspace, Enrollment, Git Repositories.
+- The tag `Playwright` is denied as a precaution; it is not present in v3.4.2.
 - **Default denials (path segments, exact comparison):** secrets, secret, env, variables, files, file, archive, backup, backups, restore, credentials, keys, tokens; **in addition:** mtls, deployment, pair, export (mTLS keys, deployment snippets with agent tokens, pairing, export of image tarballs).
 - The tag `Jobs` from the ticket does not exist in v3.4.2 and is not in the allow list.
 
@@ -32,12 +33,67 @@ Rule syntax: `tag:<glob>`, `tool:<glob>`, `path:<glob>`, `method:<METHOD>`, comb
 - Access: personal API keys inherit all rights of their owner. Hence the requirement of a scoped key (README).
 - Static admin key for tests: `ARCANE_ADMIN_STATIC_API_KEY` (prefix `arc_`; `backend/internal/config/config.go`), together with `ARCANE_ENCRYPTION_KEY` (at least 32 characters).
 
+## Write and delete tools (v0.2)
+
+A fixed catalog in `internal/catalog` is the only source of tools that are not `GET`. A catalog tool exists when the mode permits its class, its `operationId` is in the spec (otherwise start-up fails with exit 2 and names the tool), no hard exclusion or default denial hits it, and no `deny` rule matches. `allow` and `unsafe_allow` never add a catalog tool and never turn another non-`GET` operation into a tool. The catalog passes the tag allow list, not the default denials.
+
+**Classification rule:** **D** (delete) = the action leaves **fewer resources or less data** than before (container, image, volume, network, project or their data; prune as well). **W** (write) = every other changing action (start, stop, recreate, create, change, pull, check). Recreating (restart, redeploy, update) is W.
+
+**Naming:** every D tool name begins with `delete_`, and no other tool does. The names are the contract with MCPortal locks (`unlock.tools`). Operations that take an `action` query parameter are split into one tool per action; the action is fixed and is not an argument.
+
+**Write tools (W, 17)**, offered in `read-write` and `read-write-delete`:
+
+| Tool | Operation | Arcane permission |
+|---|---|---|
+| `start_container` | `container-action` (`action=start`) | `containers:start` |
+| `stop_container` | `container-action` (`action=stop`) | `containers:stop` |
+| `restart_container` | `container-action` (`action=restart`) | `containers:restart` |
+| `redeploy_container` | `redeploy-container` | `containers:redeploy` |
+| `update_container` | `update-container` | `image-updates:apply` |
+| `pull_image` | `pull-image` | `images:pull` |
+| `check_images` | `check-images` | `image-updates:check` |
+| `sync_environment` | `syncEnvironment` | `environments:sync` |
+| `deploy_project` | `deploy-project` (`action=up`) | `projects:deploy` |
+| `redeploy_project` | `deploy-project` (`action=redeploy`) | `projects:deploy` |
+| `pull_project_images` | `deploy-project` (`action=pull`) | `projects:deploy` |
+| `restart_project` | `project-action` (`action=restart`) | `projects:restart` |
+| `update_project_services` | `project-action` (`action=updateservices`) | `projects:update` |
+| `update_project` | `update-project` | `projects:update` |
+| `create_project` | `create-project` | `projects:create` |
+| `create_network` | `create-network` | `networks:create` |
+| `create_volume` | `create-volume` | `volumes:create` |
+
+**Delete tools (D, 10)**, offered in `read-write-delete` only:
+
+| Tool | Operation | Arcane permission |
+|---|---|---|
+| `delete_container` | `delete-container` | `containers:delete` |
+| `delete_image` | `remove-image` | `images:delete` |
+| `delete_volume` | `remove-volume` | `volumes:delete` |
+| `delete_network` | `delete-network` | `networks:delete` |
+| `delete_project` | `destroy-project` | `projects:delete` |
+| `delete_project_deployment` | `project-action` (`action=down`) | `projects:down` |
+| `delete_unused_images` | `prune-images` | `images:prune` |
+| `delete_unused_networks` | `prune-networks` | `networks:prune` |
+| `delete_unused_volumes` | `prune-volumes` | `volumes:prune` |
+| `delete_unused_resources` | `prune-all` | `system:prune` |
+
+Behaviour of the catalog tools:
+
+- **Time limit:** `ARCANE_MCP_WRITE_TIMEOUT` (default 90s, 1s to 10m) instead of `ARCANE_MCP_CALL_TIMEOUT`.
+- **Fields that a call may not carry:** `recreateVolumes` and `removeOrphans` (deploy and redeploy), `auth` and `credentials` (`pull_image`), `credentials` (`check_images`). Registry access comes from the registries stored in Arcane.
+- **Streams:** `application/x-json-stream` is read line by line. The answer is `{"status":"done"|"running"|"error","activityId":...,"output_tail":...}`. `running` means the time limit ended first; it is not an error, and the operation is followed with `get_activity`.
+- **`create_project`** takes `id`, `name`, `composeContent`, `envContent` and `tags` and sends multipart with the parts `project` and `manifest` (`{"fileChanges":[]}`), without files.
+- **Request body schemas** carry no read-only properties of the spec.
+- **Annotations:** W `readOnlyHint=false`, `destructiveHint=false`; D `readOnlyHint=false`, `destructiveHint=true`.
+- **Redaction:** answers and errors of every tool are redacted; the value of the JSON key `envContent` is replaced as a whole.
+
 ## Further decisions
 
 - Transport: streamable HTTP, stateless, JSON answers (`Stateless`, `JSONResponse`), as MCPortal expects it as an HTTP client. SDK: `github.com/modelcontextprotocol/go-sdk` v1.9.1.
 - Protection: bearer token by SHA-256 and `ConstantTimeCompare`; 401 with `WWW-Authenticate: Bearer`.
 - Path parameters: characters `[A-Za-z0-9._~:@+=-]`, at most 256, not `.`/`..`; a violation is a tool error before any request.
-- In read-only, the upstream client refuses every method except GET/HEAD a second time (defense in depth); redirects are never followed.
+- The upstream client checks again (defense in depth): in `read-only` it refuses every method except GET/HEAD, and it refuses a class W operation below `read-write` and a class D operation below `read-write-delete`, before any network access. Redirects are never followed.
 - Redaction (best effort): see README. Contents of compose and env files that project answers may carry are only covered by the name rules. The limit is the scoped key.
 - Golden files are updated with `go test ./internal/tools -update` (not `./...`, because other packages do not know the flag).
 - Logs: one line per call (tool, status, duration, bytes), never arguments, headers, bodies or secrets.
@@ -45,6 +101,6 @@ Rule syntax: `tag:<glob>`, `tool:<glob>`, `path:<glob>`, `method:<METHOD>`, comb
 
 ## Deliberate limits of v1
 
-- No tools with a multipart or binary request body, no streams.
+- No tools with a multipart or binary request body and no streams, with these exceptions from the catalog: `create_project` (multipart), and the streaming tools `pull_image`, `deploy_project`, `redeploy_project`, `pull_project_images`.
 - The spec is read only at start-up.
 - No multiple keys or rights per token.
