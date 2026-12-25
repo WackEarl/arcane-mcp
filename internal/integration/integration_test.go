@@ -288,7 +288,8 @@ func (l *logBuffer) String() string {
 
 // scopedKey creates an API key that holds the permissions of the catalog
 // tools of one class on environment 0 (the manager adds what they require)
-// and returns a file that holds it.
+// and returns a file that holds it. The permissions on environments are
+// global in Arcane: a grant for one environment does not count.
 func scopedKey(t *testing.T, name string, class policy.Class) string {
 	t.Helper()
 	admin, err := os.ReadFile(requireEnv(t, "ARCANE_API_KEY_FILE"))
@@ -296,7 +297,7 @@ func scopedKey(t *testing.T, name string, class policy.Class) string {
 		t.Fatal(err)
 	}
 	type grant struct {
-		EnvironmentID string `json:"environmentId"`
+		EnvironmentID string `json:"environmentId,omitempty"`
 		Permission    string `json:"permission"`
 	}
 	var grants []grant
@@ -304,7 +305,11 @@ func scopedKey(t *testing.T, name string, class policy.Class) string {
 	for _, e := range catalog.Entries() {
 		if e.Class == class && !seen[e.Permission] {
 			seen[e.Permission] = true
-			grants = append(grants, grant{"0", e.Permission})
+			env := "0"
+			if strings.HasPrefix(e.Permission, "environments:") {
+				env = ""
+			}
+			grants = append(grants, grant{env, e.Permission})
 		}
 	}
 	body := toJSON(t, map[string]any{"name": name, "permissions": grants})

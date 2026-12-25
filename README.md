@@ -76,7 +76,7 @@ The write and delete tools are a fixed list, not the rest of the API: there is n
 
 ### Permissions of the API key
 
-Use one scoped key and add grants to it, per environment. Arcane adds the read permissions a grant requires (`*:list`, `*:read`, `activities:read`, `system:read`).
+Use one scoped key and add grants to it, per environment. **`environments:sync` is a global permission in Arcane: grant it without an environment**, a grant for one environment is refused with 403. Arcane adds the read permissions a grant requires (`*:list`, `*:read`, `activities:read`, `system:read`).
 
 | Mode | Grants in addition to those for reading |
 |---|---|
