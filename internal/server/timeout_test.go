@@ -78,3 +78,16 @@ func TestServeLongWriteCallOutlivesReadTimeout(t *testing.T) {
 		t.Errorf("the request context ended: %v", err)
 	}
 }
+
+func TestWriteTimeout(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct{ call, write, want time.Duration }{
+		{30 * time.Second, 90 * time.Second, 100 * time.Second},
+		{120 * time.Second, 90 * time.Second, 130 * time.Second},
+	} {
+		if got := writeTimeout(tt.call, tt.write); got != tt.want {
+			t.Errorf("writeTimeout(%s, %s) = %s, want %s", tt.call, tt.write, got, tt.want)
+		}
+	}
+}

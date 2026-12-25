@@ -196,13 +196,19 @@ func (s *Server) authorized(header string) bool {
 	return match == 1
 }
 
+// writeTimeout is the write timeout of the HTTP server: the longer of the two
+// call timeouts and ten seconds to send the answer.
+func writeTimeout(call, write time.Duration) time.Duration {
+	return max(call, write) + 10*time.Second
+}
+
 // Serve serves on ln until ctx is canceled, then shuts down gracefully.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       cmp.Or(s.opts.ReadTimeout, 30*time.Second),
-		WriteTimeout:      max(s.opts.CallTimeout, s.opts.WriteCallTimeout) + 10*time.Second,
+		WriteTimeout:      writeTimeout(s.opts.CallTimeout, s.opts.WriteCallTimeout),
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
