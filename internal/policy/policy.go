@@ -62,7 +62,11 @@ var (
 		"Volume Backup", "Application Images", "Swarm", "GitOps Syncs", "Templates",
 		"Diagnostics", "JobSchedules",
 		// Found in the v3.4.2 spec (see SPEC.md): secrets or file access.
-		"Project Backup", "Build Workspace", "Enrollment", "Git Repositories", "Playwright",
+		"Project Backup", "Build Workspace", "Enrollment", "Git Repositories",
+		// RBAC groups: write access to membership and roles.
+		"Groups",
+		// Precaution only, not present in v3.4.2.
+		"Playwright",
 	}
 	defaultDenySegments = []string{
 		"secrets", "secret", "env", "variables", "files", "file", "archive",
