@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/WackEarl/arcane-mcp/internal/catalog"
 	"github.com/WackEarl/arcane-mcp/internal/openapi"
 	"github.com/WackEarl/arcane-mcp/internal/policy"
 )
@@ -33,6 +34,9 @@ var (
 	// ErrParameter means an operation has parameters that cannot be mapped to
 	// one flat input schema.
 	ErrParameter = errors.New("unusable parameters")
+	// ErrCatalog means the spec lacks an operation of the catalog, so that a
+	// tool would silently disappear.
+	ErrCatalog = errors.New("catalog operation missing in the spec")
 )
 
 // Tool is one MCP tool bound to exactly one operation.
@@ -49,6 +53,14 @@ type Tool struct {
 	ReadOnly    bool // MCP readOnlyHint
 	Destructive bool // MCP destructiveHint
 	Idempotent  bool // MCP idempotentHint
+
+	// The fields below are set for catalog tools only; see catalog.Entry.
+	Class     policy.Class
+	Action    string
+	Forbidden []string
+	NoBody    bool
+	Stream    bool
+	Multipart bool
 }
 
 // Tag is the first tag of the operation, or "".
@@ -59,9 +71,14 @@ func (t Tool) Tag() string {
 	return t.Op.Tags[0]
 }
 
-// Line is the tab-separated golden-file line of the tool.
+// Line is the tab-separated golden-file line of the tool. A fixed action is
+// shown as a query on the path.
 func (t Tool) Line() string {
-	return strings.Join([]string{t.Name, t.Op.Method, t.Op.Path, t.Tag()}, "\t")
+	path := t.Op.Path
+	if t.Action != "" {
+		path += "?action=" + t.Action
+	}
+	return strings.Join([]string{t.Name, t.Op.Method, path, t.Tag()}, "\t")
 }
 
 // Table is the immutable list of tools, sorted by name.
@@ -91,7 +108,7 @@ func Build(doc *openapi.Document, pol *policy.Policy) (*Table, error) {
 	owner := map[string]openapi.Operation{}
 	for _, op := range doc.Operations {
 		name := Name(op)
-		if name == "" || op.OtherBody {
+		if name == "" || op.OtherBody || op.Method != http.MethodGet {
 			// No name, or a body (multipart, octet-stream) that a JSON tool
 			// call cannot carry.
 			continue
@@ -120,17 +137,173 @@ func Build(doc *openapi.Document, pol *policy.Policy) (*Table, error) {
 			Description: description(op),
 			InputSchema: schema,
 			Op:          op,
-			ReadOnly:    op.Method == http.MethodGet || op.Method == http.MethodHead,
-			Destructive: op.Method == http.MethodDelete,
-			Idempotent:  op.Method == http.MethodPut || op.Method == http.MethodDelete,
+			ReadOnly:    true,
 		})
 	}
+	written, err := catalogTools(doc, pol, owner)
+	if err != nil {
+		return nil, err
+	}
+	tools = append(tools, written...)
 	slices.SortFunc(tools, func(a, b Tool) int { return strings.Compare(a.Name, b.Name) })
 	t := &Table{tools: tools, byName: make(map[string]int, len(tools))}
 	for i, tool := range tools {
 		t.byName[tool.Name] = i
 	}
 	return t, nil
+}
+
+// catalogTools builds the writing and deleting tools the mode allows. owner
+// holds the names that are taken.
+func catalogTools(doc *openapi.Document, pol *policy.Policy, owner map[string]openapi.Operation) ([]Tool, error) {
+	byID := map[string]openapi.Operation{}
+	for _, op := range doc.Operations {
+		if op.ID != "" {
+			byID[op.ID] = op
+		}
+	}
+	var out []Tool
+	for _, e := range catalog.Entries() {
+		if !pol.Mode().Allows(e.Class) {
+			continue
+		}
+		op, ok := byID[e.OperationID]
+		if !ok {
+			return nil, fmt.Errorf("%w: tool %q needs the operation %q", ErrCatalog, e.Name, e.OperationID)
+		}
+		d := pol.DecideCatalog(policy.Candidate{
+			Tags:          op.Tags,
+			Tool:          e.Name,
+			Path:          op.Path,
+			Method:        op.Method,
+			ResponseTypes: op.ResponseTypes,
+		})
+		if !d.Allowed {
+			continue
+		}
+		if first, dup := owner[e.Name]; dup {
+			return nil, fmt.Errorf("%w: %q is %s %s and %s %s", ErrCollision, e.Name,
+				first.Method, first.Path, op.Method, op.Path)
+		}
+		owner[e.Name] = op
+		schema, err := catalogSchema(e, op)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", op.Method, op.Path, err)
+		}
+		kind := "Write tool"
+		if e.Class == policy.ClassDelete {
+			kind = "Delete tool"
+		}
+		out = append(out, Tool{
+			Name: e.Name,
+			Description: fmt.Sprintf("%s. %s Needs the Arcane permission %s.\nArcane %s %s (tag: %s)",
+				kind, e.Effect, e.Permission, op.Method, op.Path, Tool{Op: op}.Tag()),
+			InputSchema: schema,
+			Op:          op,
+			Destructive: e.Class == policy.ClassDelete,
+			Idempotent:  op.Method == http.MethodDelete,
+			Class:       e.Class,
+			Action:      e.Action,
+			Forbidden:   e.Forbidden,
+			NoBody:      e.NoBody,
+			Stream:      e.Stream,
+			Multipart:   e.Multipart,
+		})
+	}
+	return out, nil
+}
+
+// catalogSchema is the input schema of a catalog tool: that of the operation
+// without the fixed action, the forbidden fields and every read-only
+// property.
+func catalogSchema(e catalog.Entry, op openapi.Operation) (map[string]any, error) {
+	if e.Multipart {
+		return createProjectSchema(), nil
+	}
+	if e.Action != "" {
+		op.Parameters = slices.DeleteFunc(slices.Clone(op.Parameters), func(p openapi.Parameter) bool {
+			return p.In == "query" && p.Name == "action"
+		})
+	}
+	if e.NoBody {
+		op.Body = nil
+	}
+	schema, err := inputSchema(op)
+	if err != nil || op.Body == nil {
+		return schema, err
+	}
+	// writable copies, so the schema of the document stays as it is.
+	body, _ := writable(op.Body.Schema).(map[string]any)
+	if fields, ok := body["properties"].(map[string]any); ok {
+		for _, name := range e.Forbidden {
+			delete(fields, name)
+		}
+	}
+	props, _ := schema["properties"].(map[string]any)
+	props["body"] = body
+	return schema, nil
+}
+
+// writable returns a copy of a schema without the read-only properties, at
+// every depth, also in "required".
+func writable(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[k] = writable(val)
+		}
+		props, ok := t["properties"].(map[string]any)
+		if !ok {
+			return out
+		}
+		kept := map[string]any{}
+		for name, p := range props {
+			if m, ok := p.(map[string]any); !ok || m["readOnly"] != true {
+				kept[name] = writable(p)
+			}
+		}
+		out["properties"] = kept
+		if req, ok := t["required"].([]any); ok {
+			required := []any{}
+			for _, r := range req {
+				if name, _ := r.(string); kept[name] != nil {
+					required = append(required, r)
+				}
+			}
+			if len(required) > 0 {
+				out["required"] = required
+			} else {
+				delete(out, "required")
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = writable(val)
+		}
+		return out
+	}
+	return v
+}
+
+// createProjectSchema is the flat input of create_project; the client builds
+// the multipart body from it.
+func createProjectSchema() map[string]any {
+	str := func() map[string]any { return map[string]any{"type": "string"} }
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"id":             str(),
+			"name":           str(),
+			"composeContent": str(),
+			"envContent":     str(),
+			"tags":           map[string]any{"type": "array", "items": str()},
+		},
+		"additionalProperties": false,
+		"required":             []string{"composeContent", "id", "name"},
+	}
 }
 
 // Name returns the tool name of an operation: the operationId in snake_case,

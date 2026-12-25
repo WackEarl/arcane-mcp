@@ -145,8 +145,8 @@ func TestPolicyReadOnlyBeatsAllow(t *testing.T) {
 		}
 	}
 	rw := mustPolicy(t, ReadWrite, File{})
-	if !rw.Decide(cand("DELETE", "/x", "x", "Containers")).Allowed {
-		t.Error("read-write dropped DELETE")
+	if rw.Decide(cand("DELETE", "/x", "x", "Containers")).Allowed {
+		t.Error("read-write let a DELETE operation of the spec through")
 	}
 }
 

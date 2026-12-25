@@ -31,7 +31,7 @@ func TestDefaultDenyFixtureWideAllow(t *testing.T) {
 	}
 
 	doc := loadFixture(t)
-	for _, mode := range []policy.Mode{policy.ReadOnly, policy.ReadWrite} {
+	for _, mode := range []policy.Mode{policy.ReadOnly, policy.ReadWrite, policy.ReadWriteDelete} {
 		tbl := build(t, doc, mode, policy.File{Allow: []string{"tag:*"}})
 		// Counter-check: an empty table would pass every assertion below.
 		if _, ok := tbl.Lookup("list_containers"); !ok || tbl.Len() == 0 {

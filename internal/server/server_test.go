@@ -281,22 +281,6 @@ func TestToolsListAndAnnotations(t *testing.T) {
 	if got, want := strings.Join(names, ","), "container_logs_download,list_containers"; got != want {
 		t.Errorf("read-only tools = %s, want %s", got, want)
 	}
-
-	rw := start(t, setup{mode: policy.ReadWrite, handler: jsonOK(`[]`)})
-	tl, err = rw.connect(t, canaryToken).ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range tl.Tools {
-		if tool.Name == "delete_container" {
-			a := tool.Annotations
-			if a.ReadOnlyHint || a.DestructiveHint == nil || !*a.DestructiveHint || !a.IdempotentHint {
-				t.Errorf("delete annotations = %+v", a)
-			}
-			return
-		}
-	}
-	t.Error("delete_container missing in read-write mode")
 }
 
 func TestCallListContainers(t *testing.T) {

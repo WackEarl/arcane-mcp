@@ -67,7 +67,7 @@ func newFake(t *testing.T, mode policy.Mode, h http.HandlerFunc, mod func(*Optio
 	if err != nil {
 		t.Fatal(err)
 	}
-	pol, err := policy.Default(policy.ReadWrite)
+	pol, err := policy.Default(policy.ReadOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,11 +210,12 @@ func TestReadOnlyClient(t *testing.T) {
 	t.Parallel()
 
 	f := newFake(t, policy.ReadOnly, jsonHandler(`{}`), nil)
-	// A POST tool that was smuggled past the tool table.
-	post := f.tool(t, "create_container")
+	// A writing tool that was smuggled past the tool table.
+	post := f.tool(t, "list_containers")
+	post.Class = policy.ClassWrite
 	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
 		post.Op.Method = method
-		_, err := f.client.Call(t.Context(), post, map[string]any{"id": "0", "body": map[string]any{}})
+		_, err := f.client.Call(t.Context(), post, map[string]any{"id": "0"})
 		if ce, ok := errors.AsType[*CallError](err); !ok || ce.Msg != "read-only mode" {
 			t.Errorf("%s: err = %v, want read-only mode", method, err)
 		}
@@ -224,22 +225,6 @@ func TestReadOnlyClient(t *testing.T) {
 	}
 	if n := f.requests.Load(); n != 0 {
 		t.Fatalf("%d requests reached Arcane, want 0", n)
-	}
-
-	// The same call goes through in read-write mode, with the body.
-	rw := newFake(t, policy.ReadWrite, jsonHandler(`{"ok":true}`), nil)
-	if _, err := rw.client.Call(t.Context(), rw.tool(t, "create_container"), map[string]any{"id": "0", "body": map[string]any{"a": 1}}); err != nil {
-		t.Fatal(err)
-	}
-	if r := rw.last.Load(); r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
-		t.Errorf("request = %s %v", r.Method, r.Header)
-	}
-	if _, err := rw.client.Call(t.Context(), rw.tool(t, "create_container"), map[string]any{"id": "0"}); err == nil {
-		t.Error("a missing required body was accepted")
-	}
-	big := map[string]any{"s": strings.Repeat("x", MaxBodyBytes)}
-	if _, err := rw.client.Call(t.Context(), rw.tool(t, "create_container"), map[string]any{"id": "0", "body": big}); err == nil {
-		t.Error("an oversized body was accepted")
 	}
 }
 

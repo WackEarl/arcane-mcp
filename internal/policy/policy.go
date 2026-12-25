@@ -20,20 +20,47 @@ const (
 	// ReadOnly exposes GET operations only (HEAD ones carry no body and have a
 	// GET twin). It is the default.
 	ReadOnly Mode = "read-only"
-	// ReadWrite exposes every method the other rules let through.
+	// ReadWrite adds the writing tools of the catalog.
 	ReadWrite Mode = "read-write"
+	// ReadWriteDelete adds the deleting tools of the catalog.
+	ReadWriteDelete Mode = "read-write-delete"
 )
+
+// Class says what a catalog tool does. Read tools have none.
+type Class string
+
+const (
+	// ClassRead is the class of GET tools.
+	ClassRead Class = ""
+	// ClassWrite changes something and leaves no less than before.
+	ClassWrite Class = "W"
+	// ClassDelete leaves less resources or data than before.
+	ClassDelete Class = "D"
+)
+
+// Allows reports whether the mode permits tools of the class.
+func (m Mode) Allows(c Class) bool {
+	switch c {
+	case ClassRead:
+		return true
+	case ClassWrite:
+		return m == ReadWrite || m == ReadWriteDelete
+	case ClassDelete:
+		return m == ReadWriteDelete
+	}
+	return false
+}
 
 // ErrInvalidMode marks an unknown mode.
 var ErrInvalidMode = errors.New("policy: invalid mode")
 
-// ParseMode parses "read-only" or "read-write".
+// ParseMode parses "read-only", "read-write" or "read-write-delete".
 func ParseMode(s string) (Mode, error) {
 	switch Mode(s) {
-	case ReadOnly, ReadWrite:
+	case ReadOnly, ReadWrite, ReadWriteDelete:
 		return Mode(s), nil
 	}
-	return "", fmt.Errorf("%w %q (want read-only or read-write)", ErrInvalidMode, s)
+	return "", fmt.Errorf("%w %q (want read-only, read-write or read-write-delete)", ErrInvalidMode, s)
 }
 
 var hardExcludedSegments = []string{
@@ -178,12 +205,16 @@ type Decision struct {
 	Reason string
 }
 
-// Decide evaluates the policy for c.
+// Decide evaluates the policy for an operation of the spec. Only GET
+// operations pass: writing and deleting tools come from the catalog.
 func (p *Policy) Decide(c Candidate) Decision {
 	no := func(reason string) Decision { return Decision{Reason: reason} }
 
-	if p.mode == ReadOnly && c.Method != http.MethodGet {
-		return no("read-only mode")
+	if c.Method != http.MethodGet {
+		if p.mode == ReadOnly {
+			return no("read-only mode")
+		}
+		return no("writing operations come from the catalog only")
 	}
 	if reason := hardExclusion(c); reason != "" {
 		return no(reason)
@@ -197,6 +228,22 @@ func (p *Policy) Decide(c Candidate) Decision {
 	}
 	if anyMatches(p.deny, c) {
 		return no("denied by a deny rule")
+	}
+	return Decision{Allowed: true}
+}
+
+// DecideCatalog evaluates the policy for a catalog tool, whose class the
+// mode already allows. The hard exclusions, the default denials and the deny
+// rules apply; allow and unsafe_allow have no say.
+func (p *Policy) DecideCatalog(c Candidate) Decision {
+	if reason := hardExclusion(c); reason != "" {
+		return Decision{Reason: reason}
+	}
+	if reason := defaultDenial(c); reason != "" {
+		return Decision{Reason: reason}
+	}
+	if anyMatches(p.deny, c) {
+		return Decision{Reason: "denied by a deny rule"}
 	}
 	return Decision{Allowed: true}
 }

@@ -17,7 +17,7 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("tools", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	specFile := fs.String("spec-file", "", "OpenAPI document (JSON or .gz)")
-	mode := fs.String("mode", string(policy.ReadOnly), "read-only or read-write")
+	mode := fs.String("mode", string(policy.ReadOnly), "read-only, read-write or read-write-delete")
 	policyFile := fs.String("policy-file", "", "JSON policy file")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -52,7 +52,7 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	table, err := tools.Build(doc, pol)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		if errors.Is(err, tools.ErrCollision) || errors.Is(err, tools.ErrParameter) {
+		if errors.Is(err, tools.ErrCollision) || errors.Is(err, tools.ErrParameter) || errors.Is(err, tools.ErrCatalog) {
 			return exitUsage
 		}
 		return exitFailure
