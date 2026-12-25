@@ -221,6 +221,8 @@ func TestCatalogForbiddenFields(t *testing.T) {
 	}{
 		{"deploy_project", "recreateVolumes", project, []string{"removeOrphans", "RecreateVolumes"}},
 		{"redeploy_project", "removeOrphans", project, []string{"recreateVolumes", "REMOVEORPHANS"}},
+		{"deploy_project", "build", project, []string{"Build"}},
+		{"redeploy_project", "build", project, []string{"BUILD"}},
 		{"pull_image", "auth", args{"id": "0"}, []string{"Auth"}},
 		{"pull_image", "credentials", args{"id": "0"}, []string{"Credentials"}},
 		{"check_images", "credentials", args{"id": "0", "action": "all"}, []string{"CREDENTIALS"}},

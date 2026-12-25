@@ -82,7 +82,7 @@ Behaviour of the catalog tools:
 
 - **Grants:** the permissions are granted per environment, except `environments:sync`, which is global in Arcane (scope of the resource `environments` in `backend/pkg/authz/catalog.go`); a grant for one environment only gets 403. A sync pushes resources to a remote environment; on the local environment `0` Arcane v3.4.2 answers 500.
 - **Time limit:** `ARCANE_MCP_WRITE_TIMEOUT` (default 90s, 1s to 10m) instead of `ARCANE_MCP_CALL_TIMEOUT`.
-- **Fields that a call may not carry:** `recreateVolumes` and `removeOrphans` (deploy and redeploy), `auth` and `credentials` (`pull_image`), `credentials` (`check_images`). Registry access comes from the registries stored in Arcane.
+- **Fields that a call may not carry:** `recreateVolumes`, `removeOrphans` and `build` (deploy and redeploy), `auth` and `credentials` (`pull_image`), `credentials` (`check_images`). Registry access comes from the registries stored in Arcane. Building is not a goal: a call cannot request a build, but Arcane itself may still build a service whose stored compose file has a `build:` section when it deploys the project.
 - **Streams:** `application/x-json-stream` is read line by line. The answer is `{"status":"done"|"running"|"error","activityId":...,"output_tail":...}`. `running` means the time limit ended first; it is not an error, and the operation is followed with `get_activity`.
 - **`create_project`** takes `id`, `name`, `composeContent`, `envContent` and `tags` and sends multipart with the parts `project` and `manifest` (`{"fileChanges":[]}`), without files.
 - **Request body schemas** carry no read-only properties of the spec.

@@ -171,8 +171,8 @@ func TestCatalogSchemas(t *testing.T) {
 	}
 
 	for name, want := range map[string][]string{
-		"deploy_project":   {"build", "forceRecreate", "pullPolicy"},
-		"redeploy_project": {"build", "forceRecreate", "pullPolicy"},
+		"deploy_project":   {"forceRecreate", "pullPolicy"},
+		"redeploy_project": {"forceRecreate", "pullPolicy"},
 		"pull_image":       {"imageName", "tag"},
 		"check_images":     {"imageRefs"},
 		"create_volume":    {"driver", "labels", "name", "options"},

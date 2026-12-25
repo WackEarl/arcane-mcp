@@ -39,7 +39,7 @@ type Entry struct {
 }
 
 var (
-	deployForbidden = []string{"recreateVolumes", "removeOrphans"}
+	deployForbidden = []string{"recreateVolumes", "removeOrphans", "build"}
 	pullForbidden   = []string{"auth", "credentials"}
 	checkForbidden  = []string{"credentials"}
 )
