@@ -413,7 +413,7 @@ func TestIntegrationWriteDelete(t *testing.T) {
 	mode := string(policy.ReadWriteDelete)
 	admin := startServiceWith(t, map[string]string{"ARCANE_MCP_MODE": mode})
 	wKey := scopedKey(t, "amcp-it-w", policy.ClassWrite)
-	wdKey := scopedKey(t, "amcp-it-wd", policy.ClassWrite, policy.ClassDelete)
+	bothKey := scopedKey(t, "amcp-it-both", policy.ClassWrite, policy.ClassDelete)
 	w := startServiceWith(t, map[string]string{"ARCANE_MCP_MODE": mode, "ARCANE_API_KEY_FILE": wKey})
 
 	projects := map[string]string{}
@@ -510,7 +510,7 @@ func TestIntegrationWriteDelete(t *testing.T) {
 	})
 
 	t.Run("grants-d", func(t *testing.T) {
-		d := startServiceWith(t, map[string]string{"ARCANE_MCP_MODE": mode, "ARCANE_API_KEY_FILE": wdKey})
+		d := startServiceWith(t, map[string]string{"ARCANE_MCP_MODE": mode, "ARCANE_API_KEY_FILE": bothKey})
 		ok(t, d, "delete_container", env0("containerId", containerOf(t, "amcp-it-two"), "force", true))
 		ok(t, d, "delete_project_deployment", env0("projectId", projects["amcp-it"]))
 		for _, name := range []string{"amcp-it", "amcp-it-two"} {
