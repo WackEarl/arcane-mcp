@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-23
+
 ### Added
 
 - MCP server (Streamable HTTP, stateless) for the Arcane manager API v3.4.2, with tools generated from the live OpenAPI spec.
