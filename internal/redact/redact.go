@@ -179,6 +179,11 @@ func (r *Redactor) value(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
 		for k, val := range t {
+			// The content of a .env file is the source of secrets itself.
+			if strings.EqualFold(k, "envContent") && val != nil {
+				t[k] = Mask
+				continue
+			}
 			if _, isString := val.(string); isString && sensitiveName(k, anyWord) {
 				t[k] = Mask
 				continue
