@@ -9,6 +9,9 @@
 //	ARCANE_TEST_CONTAINER      name of a running container whose log holds
 //	                           the line hello-arcane-log
 //
+// It also needs the docker command for the Docker host of the manager. It
+// deletes unused Docker resources there, so only run it on a throwaway host.
+//
 // The CI job "integration" sets all of this up.
 package integration
 
@@ -19,7 +22,9 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -287,10 +292,10 @@ func (l *logBuffer) String() string {
 }
 
 // scopedKey creates an API key that holds the permissions of the catalog
-// tools of one class on environment 0 (the manager adds what they require)
+// tools of the given classes on environment 0 (the manager adds what they require)
 // and returns a file that holds it. The permissions on environments are
 // global in Arcane: a grant for one environment does not count.
-func scopedKey(t *testing.T, name string, class policy.Class) string {
+func scopedKey(t *testing.T, name string, classes ...policy.Class) string {
 	t.Helper()
 	admin, err := os.ReadFile(requireEnv(t, "ARCANE_API_KEY_FILE"))
 	if err != nil {
@@ -303,7 +308,7 @@ func scopedKey(t *testing.T, name string, class policy.Class) string {
 	var grants []grant
 	seen := map[string]bool{}
 	for _, e := range catalog.Entries() {
-		if e.Class == class && !seen[e.Permission] {
+		if slices.Contains(classes, e.Class) && !seen[e.Permission] {
 			seen[e.Permission] = true
 			env := "0"
 			if strings.HasPrefix(e.Permission, "environments:") {
@@ -370,6 +375,28 @@ func idByName(t *testing.T, text, name string) string {
 	return ""
 }
 
+// has reports whether the list tool holds an object with this id or name.
+func has(t *testing.T, s *mcp.ClientSession, list, ref string) bool {
+	t.Helper()
+	for _, o := range objects(t, ok(t, s, list, env0("limit", 200))) {
+		if stringField(o, "id") == ref || stringField(o, "name") == ref {
+			return true
+		}
+	}
+	return false
+}
+
+// docker runs the docker command and returns its trimmed output. It creates
+// what no tool can create.
+func docker(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "docker", args...).Output()
+	if err != nil {
+		t.Fatalf("docker %s: %v", strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 func env0(kv ...any) map[string]any {
 	args := map[string]any{"id": "0"}
 	for i := 0; i+1 < len(kv); i += 2 {
@@ -386,11 +413,16 @@ func TestIntegrationWriteDelete(t *testing.T) {
 	mode := string(policy.ReadWriteDelete)
 	admin := startServiceWith(t, map[string]string{"ARCANE_MCP_MODE": mode})
 	wKey := scopedKey(t, "amcp-it-w", policy.ClassWrite)
-	dKey := scopedKey(t, "amcp-it-d", policy.ClassDelete)
+	wdKey := scopedKey(t, "amcp-it-wd", policy.ClassWrite, policy.ClassDelete)
 	w := startServiceWith(t, map[string]string{"ARCANE_MCP_MODE": mode, "ARCANE_API_KEY_FILE": wKey})
 
 	projects := map[string]string{}
-	var networkID string
+	var networkID, imageID string
+	// Unused resources, one for every prune tool.
+	var pruneImage, pruneNetwork, pruneVolume, pruneContainer string
+	// The same arguments for the refused and for the granted call.
+	pruneImagesBody := map[string]any{"mode": "all"}
+	pruneAllBody := map[string]any{"containers": map[string]any{"mode": "stopped"}}
 	containerOf := func(t *testing.T, project string) string {
 		t.Helper()
 		return idByName(t, ok(t, admin, "list_containers", env0()), project+"-web")
@@ -420,6 +452,16 @@ func TestIntegrationWriteDelete(t *testing.T) {
 		}
 		ok(t, w, "pull_image", env0("body", map[string]any{"imageName": "hello-world", "tag": "latest"}))
 		ok(t, w, "check_images", env0("action", "batch", "body", map[string]any{"imageRefs": []any{"alpine:3.22"}}))
+		imageID = idByName(t, ok(t, admin, "list_images", env0("limit", 200)), "hello-world")
+
+		ok(t, w, "pull_image", env0("body", map[string]any{"imageName": "busybox", "tag": "1.37"}))
+		pruneImage = idByName(t, ok(t, admin, "list_images", env0("limit", 200)), "busybox")
+		ok(t, w, "create_network", env0("body", map[string]any{"name": "amcp-it-prune-net"}))
+		pruneNetwork = idByName(t, ok(t, admin, "list_networks", env0("limit", 200)), "amcp-it-prune-net")
+		// Only Docker makes an anonymous volume, the kind prune removes.
+		pruneVolume = docker(t, "volume", "create")
+		pruneContainer = docker(t, "create", "--name", "amcp-it-prune-ctr", "alpine:3.22", "true")
+		docker(t, "start", "--attach", pruneContainer)
 		// A sync pushes registries and repositories to a remote environment.
 		// The CI manager only has the local one, so the tool is not tested
 		// against a real remote. The known behaviour: the call passes the
@@ -434,31 +476,41 @@ func TestIntegrationWriteDelete(t *testing.T) {
 	}
 
 	t.Run("d-denied-without-d-grants", func(t *testing.T) {
-		targets := map[string]map[string]any{
-			"delete_container":          env0("containerId", containerOf(t, "amcp-it-two")),
-			"delete_image":              env0("imageId", "hello-world"),
-			"delete_volume":             env0("volumeName", "amcp-it-vol"),
-			"delete_network":            env0("networkId", networkID),
-			"delete_project":            env0("projectId", projects["amcp-it"], "body", map[string]any{}),
-			"delete_project_deployment": env0("projectId", projects["amcp-it"]),
-			"delete_unused_images":      env0("body", map[string]any{}),
-			"delete_unused_networks":    env0(),
-			"delete_unused_volumes":     env0(),
-			"delete_unused_resources":   env0("body", map[string]any{}),
+		two := containerOf(t, "amcp-it-two")
+		one := containerOf(t, "amcp-it")
+		// list and ref name what has to be there after the refused call.
+		targets := map[string]struct {
+			args      map[string]any
+			list, ref string
+		}{
+			"delete_container":          {env0("containerId", two, "force", true), "list_containers", two},
+			"delete_image":              {env0("imageId", imageID, "force", true), "list_images", imageID},
+			"delete_volume":             {env0("volumeName", "amcp-it-vol"), "list_volumes", "amcp-it-vol"},
+			"delete_network":            {env0("networkId", networkID), "list_networks", networkID},
+			"delete_project":            {env0("projectId", projects["amcp-it"], "body", map[string]any{"removeFiles": true}), "list_projects", projects["amcp-it"]},
+			"delete_project_deployment": {env0("projectId", projects["amcp-it"]), "list_containers", one},
+			"delete_unused_images":      {env0("body", pruneImagesBody), "list_images", pruneImage},
+			"delete_unused_networks":    {env0(), "list_networks", pruneNetwork},
+			"delete_unused_volumes":     {env0(), "list_volumes", pruneVolume},
+			"delete_unused_resources":   {env0("body", pruneAllBody), "list_containers", pruneContainer},
 		}
 		for _, e := range catalog.Entries() {
 			if e.Class != policy.ClassDelete {
 				continue
 			}
-			out, isErr := call(t, w, e.Name, targets[e.Name])
+			target := targets[e.Name]
+			out, isErr := call(t, w, e.Name, target.args)
 			if !isErr || !strings.Contains(out, "Arcane HTTP 403") {
 				t.Errorf("%s without the grant: error=%v %.400s", e.Name, isErr, out)
+			}
+			if !has(t, admin, target.list, target.ref) {
+				t.Errorf("%s without the grant: %s no longer holds %s", e.Name, target.list, target.ref)
 			}
 		}
 	})
 
 	t.Run("grants-d", func(t *testing.T) {
-		d := startServiceWith(t, map[string]string{"ARCANE_MCP_MODE": mode, "ARCANE_API_KEY_FILE": dKey})
+		d := startServiceWith(t, map[string]string{"ARCANE_MCP_MODE": mode, "ARCANE_API_KEY_FILE": wdKey})
 		ok(t, d, "delete_container", env0("containerId", containerOf(t, "amcp-it-two"), "force", true))
 		ok(t, d, "delete_project_deployment", env0("projectId", projects["amcp-it"]))
 		for _, name := range []string{"amcp-it", "amcp-it-two"} {
@@ -466,12 +518,21 @@ func TestIntegrationWriteDelete(t *testing.T) {
 		}
 		ok(t, d, "delete_network", env0("networkId", networkID))
 		ok(t, d, "delete_volume", env0("volumeName", "amcp-it-vol"))
-		image := idByName(t, ok(t, admin, "list_images", env0()), "hello-world")
-		ok(t, d, "delete_image", env0("imageId", image, "force", true))
-		ok(t, d, "delete_unused_images", env0("body", map[string]any{}))
+		ok(t, d, "delete_image", env0("imageId", imageID, "force", true))
+		ok(t, d, "delete_unused_images", env0("body", pruneImagesBody))
 		ok(t, d, "delete_unused_networks", env0())
 		ok(t, d, "delete_unused_volumes", env0())
-		ok(t, d, "delete_unused_resources", env0("body", map[string]any{}))
+		ok(t, d, "delete_unused_resources", env0("body", pruneAllBody))
+		// The granted prune removes what the refused one left, so the check
+		// after the 403 means something. prune-all works in the background.
+		for deadline := time.Now().Add(60 * time.Second); has(t, admin, "list_containers", pruneContainer) && time.Now().Before(deadline); {
+			time.Sleep(2 * time.Second)
+		}
+		for list, ref := range map[string]string{"list_images": pruneImage, "list_networks": pruneNetwork, "list_volumes": pruneVolume, "list_containers": pruneContainer} {
+			if has(t, admin, list, ref) {
+				t.Errorf("%s still holds %s after the prune", list, ref)
+			}
+		}
 	})
 
 	t.Run("stream-continues", func(t *testing.T) {
@@ -504,6 +565,29 @@ func TestIntegrationWriteDelete(t *testing.T) {
 		// list_events is not bound to an environment.
 		for name, args := range map[string]map[string]any{"list_activities": env0(), "list_events": nil} {
 			t.Logf("%s names the key amcp-it-w: %v", name, strings.Contains(ok(t, admin, name, args), "amcp-it-w"))
+		}
+	})
+
+	// Only what this test created; alpine:3.22 is left, the test container
+	// uses it.
+	t.Run("test-resources-are-gone", func(t *testing.T) {
+		python := idByName(t, ok(t, admin, "list_images", env0("limit", 200)), "python")
+		ok(t, admin, "delete_image", env0("imageId", python, "force", true))
+		for list, names := range map[string][]string{
+			"list_containers": {"amcp-it"},
+			"list_networks":   {"amcp-it"},
+			"list_volumes":    {"amcp-it", pruneVolume},
+			"list_projects":   {"amcp-it"},
+			"list_images":     {"hello-world", "busybox", "python"},
+		} {
+			for _, o := range objects(t, ok(t, admin, list, env0("limit", 200))) {
+				text := nameFields(t, o) + toJSON(t, o["repoTags"]) + stringField(o, "repo")
+				for _, name := range names {
+					if stringField(o, "id") != "" && strings.Contains(text, name) {
+						t.Errorf("%s still holds %s: %.300s", list, name, text)
+					}
+				}
+			}
 		}
 	})
 }
