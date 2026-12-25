@@ -500,8 +500,9 @@ func TestIntegrationWriteDelete(t *testing.T) {
 			t.Errorf("status of the activity = %q, want success", status)
 		}
 		// Recorded for the documentation: who Arcane names as the actor.
-		for _, name := range []string{"list_activities", "list_events"} {
-			t.Logf("%s names the key amcp-it-w: %v", name, strings.Contains(ok(t, admin, name, env0()), "amcp-it-w"))
+		// list_events is not bound to an environment.
+		for name, args := range map[string]map[string]any{"list_activities": env0(), "list_events": nil} {
+			t.Logf("%s names the key amcp-it-w: %v", name, strings.Contains(ok(t, admin, name, args), "amcp-it-w"))
 		}
 	})
 }
