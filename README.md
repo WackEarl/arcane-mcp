@@ -114,7 +114,29 @@ arcane-mcp tools --spec-file testdata/openapi-v3.4.2.json.gz --policy-file polic
 
 ## Redaction
 
-Answers and errors are redacted: JSON keys containing password/secret/token/apikey/private_key/credential/authorization, `NAME=VALUE` and YAML `NAME: value` lines with such names, `Bearer`/`Basic` credentials, and the loaded secrets themselves. **This is best effort, not a security boundary**: a secret without a telltale name is not found. The boundary is the scoped API key.
+Answers and errors are redacted. A name is sensitive (case does not matter) if it
+
+- contains `password`, `passwd`, `secret`, `token`, `apikey`, `api_key`, `private_key`, `credential`, `requirepass` or `authorization`,
+- has `pass`, `pwd` or `pw` as a whole segment between `_`, `-`, `.` or the ends of the name (`DB_PASS`, `SMTP_PWD`, but not `BYPASS` or `PASSENGER`),
+- or ends in `_key`, `-key` or `.key` (`JWT_KEY`, `x-api-key`, `signing.key`).
+
+What is masked:
+
+- JSON keys with such a name and a string value, `NAME=VALUE`, and YAML `NAME: value` lines.
+- The password of a URL under any name: `DATABASE_URL=postgres://u:pw@host/db` becomes `postgres://u:***@host/db`, `redis://:pw@host` becomes `redis://:***@host`.
+- The value of such a flag: `--requirepass pw`, `--password=pw`, and in JSON arrays such as `Config.Cmd` the element after `"--requirepass"`.
+- `Bearer` and `Basic` credentials, the loaded secrets themselves, and matches of `redact_patterns`.
+
+### Known limits
+
+**This is best effort, not a security boundary.** The boundary is the scoped API key. Not found, for example:
+
+- Names outside the patterns: `DB_CREDS`, `AUTH`, `AWS_ACCESS_KEY_ID`, camel case such as `dbPass`, and a bare `KEY=`.
+- PEM blocks and Base64 data without a telltale name.
+- A URL without a password part (a token as the user name), or a password with an unencoded `/`, `?` or `#`.
+- Flag values in other forms: short flags such as `-p pw`, or a flag and its value on two lines of a YAML list.
+- JSON keys whose value is not a string.
+- Free text in logs.
 
 ## Security notes
 
@@ -123,6 +145,7 @@ Answers and errors are redacted: JSON keys containing password/secret/token/apik
 - Constant-time token comparison; a wrong token gets `401` without a hint. Keys, tokens, headers and argument values are never logged.
 - Redirects from Arcane are never followed.
 - Path parameters accept only `[A-Za-z0-9._~:@+=-]` (max 256, not `.`/`..`).
+- Some read-only tools make Arcane talk to the outside: `check_image_update` and `get_image_release_notes` contact the registry that their `imageRef` argument names, and `search_images` sends its `term` to Docker Hub in the name of the manager host. Block what you do not want: `"deny": ["tool:check_image_update", "tool:get_image_release_notes", "tool:search_images"]`.
 - Report vulnerabilities as in [SECURITY.md](SECURITY.md).
 
 ## Updates
