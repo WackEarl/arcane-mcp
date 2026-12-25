@@ -420,7 +420,14 @@ func TestIntegrationWriteDelete(t *testing.T) {
 		}
 		ok(t, w, "pull_image", env0("body", map[string]any{"imageName": "hello-world", "tag": "latest"}))
 		ok(t, w, "check_images", env0("action", "batch", "body", map[string]any{"imageRefs": []any{"alpine:3.22"}}))
-		ok(t, w, "sync_environment", env0())
+		// A sync pushes registries and repositories to a remote environment.
+		// The CI manager only has the local one, where Arcane answers 500; that
+		// still shows the call passed the permission check.
+		out, isErr := call(t, w, "sync_environment", env0())
+		if isErr && !strings.Contains(out, "Arcane HTTP 500: Failed to sync") {
+			t.Errorf("sync_environment: %.600s", out)
+		}
+		t.Logf("sync_environment on the local environment: error=%v %.200s", isErr, out)
 	}) {
 		t.FailNow()
 	}

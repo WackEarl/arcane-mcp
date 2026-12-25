@@ -80,7 +80,7 @@ A fixed catalog in `internal/catalog` is the only source of tools that are not `
 
 Behaviour of the catalog tools:
 
-- **Grants:** the permissions are granted per environment, except `environments:sync`, which is global in Arcane (scope of the resource `environments` in `backend/pkg/authz/catalog.go`); a grant for one environment only gets 403.
+- **Grants:** the permissions are granted per environment, except `environments:sync`, which is global in Arcane (scope of the resource `environments` in `backend/pkg/authz/catalog.go`); a grant for one environment only gets 403. A sync pushes resources to a remote environment; on the local environment `0` Arcane v3.4.2 answers 500.
 - **Time limit:** `ARCANE_MCP_WRITE_TIMEOUT` (default 90s, 1s to 10m) instead of `ARCANE_MCP_CALL_TIMEOUT`.
 - **Fields that a call may not carry:** `recreateVolumes` and `removeOrphans` (deploy and redeploy), `auth` and `credentials` (`pull_image`), `credentials` (`check_images`). Registry access comes from the registries stored in Arcane.
 - **Streams:** `application/x-json-stream` is read line by line. The answer is `{"status":"done"|"running"|"error","activityId":...,"output_tail":...}`. `running` means the time limit ended first; it is not an error, and the operation is followed with `get_activity`.
