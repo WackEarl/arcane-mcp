@@ -3,7 +3,7 @@
 An [MCP](https://modelcontextprotocol.io) server for the [Arcane](https://github.com/getarcaneapp/arcane) manager API (v3.4.2), written in Go.
 
 - **Tools come from the live OpenAPI spec.** At start the service reads `/api/openapi.json` of the manager and turns operations into MCP tools. New endpoints stay **invisible** until a rule releases them.
-- **Read-only by default.** Only `GET` operations become tools. Writing needs `ARCANE_MCP_MODE=read-write`, meant for a second instance with its own key and token.
+- **Read-only by default.** Only `GET` operations become tools. A fixed catalog adds write tools (`ARCANE_MCP_MODE=read-write`) and delete tools (`read-write-delete`), see [Modes](#modes).
 - **Allowlist and denylist.** Built-in defaults expose what a read-only scoped key can read and keep out shells, secrets, users, roles, API keys, settings, backups, registries and webhooks.
 - **Secrets only as files.** The Arcane API key and the Bearer tokens are read from files. `ARCANE_API_KEY` or `ARCANE_MCP_TOKEN` as plain variables stop the start with exit code 2.
 - **Streamable HTTP with a Bearer token**, stateless (the way MCPortal talks to HTTP servers).
@@ -58,19 +58,58 @@ curl -s -o /dev/null -w '%{http_code}\n' http://arcane-mcp:8080/mcp   # 401 with
 }
 ```
 
+## Modes
+
+| `ARCANE_MCP_MODE` | Tools with the default policy | What they can do |
+|---|---|---|
+| `read-only` (default) | 69 | read |
+| `read-write` | 86 | read, and 17 write tools: start, stop, restart, redeploy, update, pull, check, create, change |
+| `read-write-delete` | 96 | all of the above, and 10 delete tools, all named `delete_*` |
+
+The write and delete tools are a fixed list, not the rest of the API: there is no tool to create or edit a container directly, to build images, to reach a shell or to change Arcane's users, keys or settings, in any mode. The full list with the Arcane operations is in [SPEC.md](SPEC.md).
+
+**The compose tools `create_project`, `update_project`, `deploy_project` and `redeploy_project` are effectively root on the Docker host:** whoever calls them in `read-write` or `read-write-delete` can run arbitrary compose content, including privileged containers and bind mounts. Lock them behind an approval, or remove them with a `deny` rule.
+
+- A tool that acts longer than 30 seconds (pull, deploy) has `ARCANE_MCP_WRITE_TIMEOUT`. The streaming tools answer `"status":"running"` with an `activityId` when the time is up; the operation goes on in Arcane and is followed with `get_activity`. Make sure the time limit of your MCP client is longer than the write timeout.
+- `recreateVolumes`, `removeOrphans`, `build` and registry credentials cannot be passed to the tools; pulls use the registries stored in Arcane.
+- `update_project` cannot delete the override file: `removeOverride` and an empty `overrideContent` are refused.
+- The value of every `envContent` key in an answer is replaced by `***`.
+
+### Permissions of the API key
+
+Use one scoped key and add grants to it, per environment. **`environments:sync` is a global permission in Arcane: grant it without an environment**, a grant for one environment is refused with 403. Arcane adds the read permissions a grant requires (`*:list`, `*:read`, `activities:read`, `system:read`).
+
+| Mode | Grants in addition to those for reading |
+|---|---|
+| `read-write` | `containers:start`, `containers:stop`, `containers:restart`, `containers:redeploy`, `image-updates:apply`, `images:pull`, `image-updates:check`, `environments:sync`, `projects:deploy`, `projects:restart`, `projects:update`, `projects:create`, `networks:create`, `volumes:create` |
+| `read-write-delete` | the grants of `read-write`, and `containers:delete`, `images:delete`, `volumes:delete`, `networks:delete`, `projects:delete`, `projects:down`, `images:prune`, `networks:prune`, `volumes:prune`, `system:prune` |
+
+The grants are the upper limit of what arcane-mcp can do; the mode and the policy only narrow it.
+
+### Locking tools in MCPortal
+
+All delete tools share the prefix `delete_`, so one entry locks them, together with the two tools that write compose content:
+
+```json
+"unlock": { "tools": ["delete_*", "update_project", "create_project"], "maxMinutes": 15 }
+```
+
+A lock in MCPortal does not protect against someone who calls arcane-mcp directly with its Bearer token: keep the service on an internal network without a host port.
+
 ## Configuration
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `ARCANE_URL` | yes |  | Manager base URL without `/api` |
+| `ARCANE_URL` | yes |  | Manager base URL without `/api`. The host always comes from here; the path prefix is the path part of `servers[0].url` in the spec (`/api` if empty or `/`), so a manager whose `ARCANE_APP_URL` has a path needs its public URL here, or an `ARCANE_APP_URL` without a path |
 | `ARCANE_API_KEY_FILE` | yes |  | File with the Arcane API key; sent as `X-API-Key` |
 | `ARCANE_MCP_TOKEN_FILE` | yes |  | File with Bearer tokens, one per line (rotation), each at least 32 characters |
 | `ARCANE_MCP_LISTEN` | no | `:8080` | Listen address |
-| `ARCANE_MCP_MODE` | no | `read-only` | `read-only` or `read-write` |
+| `ARCANE_MCP_MODE` | no | `read-only` | `read-only`, `read-write` or `read-write-delete`, see [Modes](#modes) |
 | `ARCANE_MCP_POLICY_FILE` | no |  | JSON policy, see below |
 | `ARCANE_MCP_SPEC_FILE` | no |  | Read the spec from a file instead of the manager |
 | `ARCANE_MCP_SPEC_WAIT` | no | `120s` | How long to fetch the spec before exit 1 |
-| `ARCANE_MCP_CALL_TIMEOUT` | no | `30s` | Time limit per call, including the wait for a slot |
+| `ARCANE_MCP_CALL_TIMEOUT` | no | `30s` | Time limit per call of a read tool, including the wait for a slot |
+| `ARCANE_MCP_WRITE_TIMEOUT` | no | `90s` | Time limit per call of a write or delete tool (`1s` to `10m`) |
 | `ARCANE_MCP_MAX_JSON_BYTES` | no | `262144` | Larger JSON answers are an error ("response too large, narrow the request (limit/start/filters)") |
 | `ARCANE_MCP_MAX_TEXT_BYTES` | no | `262144` | Text downloads (logs): the **last** N bytes, after `[truncated: showing last N of M bytes]` |
 | `ARCANE_MCP_MAX_INFLIGHT` | no | `8` | Concurrent calls to Arcane (1 to 1024) |
@@ -85,7 +124,7 @@ Commands: `arcane-mcp serve` (default), `healthcheck`, `version`, `tools`.
 
 An operation becomes a tool when it passes every step:
 
-1. **Mode.** `read-only` keeps `GET` only.
+1. **Mode.** Only `GET` operations pass the policy as tools. The write and delete tools come from the catalog, as the mode permits; for them, steps 2, 3 and 5 apply, and `allow` and `unsafe_allow` do nothing.
 2. **Hard exclusions** (nothing lifts them): `text/event-stream` operations and path segments `ws`, `websocket`, `stream`, `attach`, `exec`, `shell`, `terminal`, `console`.
 3. **Default denials** (tags and segments for secrets, users, backups and so on; list in [SPEC.md](SPEC.md)). Only `unsafe_allow` lifts one.
 4. **Allowlist**: the policy file's `allow`, or the built-in default list.
@@ -114,15 +153,42 @@ arcane-mcp tools --spec-file testdata/openapi-v3.4.2.json.gz --policy-file polic
 
 ## Redaction
 
-Answers and errors are redacted: JSON keys containing password/secret/token/apikey/private_key/credential/authorization, `NAME=VALUE` and YAML `NAME: value` lines with such names, `Bearer`/`Basic` credentials, and the loaded secrets themselves. **This is best effort, not a security boundary**: a secret without a telltale name is not found. The boundary is the scoped API key.
+Answers and errors are redacted. A name is sensitive (case does not matter) if it
+
+- contains `password`, `passwd`, `secret`, `token`, `apikey`, `api_key`, `private_key`, `credential`, `requirepass` or `authorization`,
+- has `pass`, `pwd` or `pw` as a whole segment between `_`, `-`, `.` or the ends of the name (`DB_PASS`, `SMTP_PWD`, but not `BYPASS` or `PASSENGER`),
+- or ends in `_key`, `-key` or `.key` (`JWT_KEY`, `x-api-key`, `signing.key`).
+
+What is masked:
+
+- JSON keys with such a name and a string value, `NAME=VALUE`, and YAML `NAME: value` lines.
+- The password of a URL under any name: `DATABASE_URL=postgres://u:pw@host/db` becomes `postgres://u:***@host/db`, `redis://:pw@host` becomes `redis://:***@host`.
+- The value of such a flag: `--requirepass pw`, `--password=pw`, and in JSON arrays such as `Config.Cmd` the element after `"--requirepass"`.
+- `Bearer` and `Basic` credentials, the loaded secrets themselves, and matches of `redact_patterns`.
+- The whole value of every JSON key `envContent` (the content of a `.env` file).
+
+What a caller sends in `composeContent` or `envContent` is its own input; it comes back redacted by the rules above, which are best effort.
+
+### Known limits
+
+**This is best effort, not a security boundary.** The boundary is the scoped API key. Not found, for example:
+
+- Names outside the patterns: `DB_CREDS`, `AUTH`, `AWS_ACCESS_KEY_ID`, camel case such as `dbPass`, and a bare `KEY=`.
+- PEM blocks and Base64 data without a telltale name.
+- A URL without a password part (a token as the user name), or a password with an unencoded `/`, `?` or `#`.
+- Flag values in other forms: short flags such as `-p pw`, or a flag and its value on two lines of a YAML list.
+- JSON keys whose value is not a string.
+- Free text in logs.
 
 ## Security notes
 
-- **Use a scoped API key, never a personal one.** A personal Arcane API key inherits every right of its owner; the read-only default would then be the only barrier.
+- **Use a scoped API key, never a personal one.** A personal Arcane API key inherits every right of its owner; the mode would then be the only barrier.
+- Leave the mode at `read-only` unless you need more, and grant only the permissions of the tools you use (see [Modes](#modes)).
 - Tokens: at least 32 random characters. Rotate by adding a second line to the token file, restarting, then removing the old line.
 - Constant-time token comparison; a wrong token gets `401` without a hint. Keys, tokens, headers and argument values are never logged.
 - Redirects from Arcane are never followed.
 - Path parameters accept only `[A-Za-z0-9._~:@+=-]` (max 256, not `.`/`..`).
+- Some read-only tools make Arcane talk to the outside: `check_image_update` and `get_image_release_notes` contact the registry that their `imageRef` argument names, and `search_images` sends its `term` to Docker Hub in the name of the manager host. Block what you do not want: `"deny": ["tool:check_image_update", "tool:get_image_release_notes", "tool:search_images"]`.
 - Report vulnerabilities as in [SECURITY.md](SECURITY.md).
 
 ## Updates
@@ -132,9 +198,11 @@ Before updating Arcane, compare the tools of the new spec with the committed lis
 ```sh
 curl -s http://arcane:3552/api/openapi.json > new.json
 arcane-mcp tools --spec-file new.json | diff - testdata/tools-readonly.golden
+arcane-mcp tools --spec-file new.json --mode read-write | diff - testdata/tools-readwrite.golden
+arcane-mcp tools --spec-file new.json --mode read-write-delete | diff - testdata/tools-read-write-delete.golden
 ```
 
-A renamed `operationId` is a new tool name; adjust locks in MCPortal first. The spec is read at start: restart after an Arcane update. The service logs the Arcane version and warns if it is not 3.4.2. Golden files change with `go test ./internal/tools -update`.
+A renamed `operationId` is a new tool name; adjust locks in MCPortal first. If an operation of the write and delete catalog is gone, the start in those modes fails and names it. The spec is read at start: restart after an Arcane update. The service logs the Arcane version and warns if it is not 3.4.2. Golden files change with `go test ./internal/tools -update`.
 
 ## Build and test
 

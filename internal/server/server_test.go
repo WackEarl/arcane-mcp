@@ -281,22 +281,6 @@ func TestToolsListAndAnnotations(t *testing.T) {
 	if got, want := strings.Join(names, ","), "container_logs_download,list_containers"; got != want {
 		t.Errorf("read-only tools = %s, want %s", got, want)
 	}
-
-	rw := start(t, setup{mode: policy.ReadWrite, handler: jsonOK(`[]`)})
-	tl, err = rw.connect(t, canaryToken).ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range tl.Tools {
-		if tool.Name == "delete_container" {
-			a := tool.Annotations
-			if a.ReadOnlyHint || a.DestructiveHint == nil || !*a.DestructiveHint || !a.IdempotentHint {
-				t.Errorf("delete annotations = %+v", a)
-			}
-			return
-		}
-	}
-	t.Error("delete_container missing in read-write mode")
 }
 
 func TestCallListContainers(t *testing.T) {
@@ -398,6 +382,26 @@ func TestRedactInAnswers(t *testing.T) {
 	for _, keep := range []string{"DB_PASSWORD=***", "PATH=/bin", "Bearer ***"} {
 		if !strings.Contains(out, keep) {
 			t.Errorf("answer lacks %q: %s", keep, out)
+		}
+	}
+}
+
+func TestRedactContainerConfigEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	e := start(t, setup{handler: jsonOK(`[{"Config":{"Env":["DB_PASS=hunter2","JWT_KEY=hunter2","SMTP_PWD=hunter2",` +
+		`"DATABASE_URL=postgres://u:hunter2@h/db","PATH=/bin"],"Cmd":["redis-server","--requirepass","hunter2"]},` +
+		`"Labels":{"x-api-key":"hunter2"}}]`)})
+	out, isErr := call(t, e.connect(t, canaryToken), "list_containers", map[string]any{"id": "0"})
+	if isErr {
+		t.Fatal(out)
+	}
+	if strings.Contains(out, "hunter2") {
+		t.Errorf("answer leaks the password: %s", out)
+	}
+	for _, want := range []string{"PATH=/bin", "DB_PASS=***", "postgres://u:***@h/db", `"--requirepass","***"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("answer lacks %q: %s", want, out)
 		}
 	}
 }

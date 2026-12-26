@@ -1,33 +1,14 @@
-activity_action	POST	/agents/{id}/activities/{activityId}	Activities
-build_image	POST	/agents/{id}/images/build	Images
-build_project_images	POST	/agents/{id}/projects/{projectId}/build	Projects
-bulk_ignored_vulnerabilities_action	POST	/agents/{id}/vulnerabilities/ignored/bulk	Vulnerabilities
 check_image_update	GET	/agents/{id}/images/updates/check	Image Updates
 check_image_update_by_id	GET	/agents/{id}/images/updates/check/{imageId}	Image Updates
-check_image_update_by_id_post	POST	/agents/{id}/images/updates/check/{imageId}	Image Updates
 check_images	POST	/agents/{id}/images/updates/check	Image Updates
 check_upgrade	GET	/agents/{id}/system/upgrade/check	System
-clear_activity_history	DELETE	/agents/{id}/activities/history	Activities
-commit_container	POST	/agents/{id}/containers/{containerId}/commit	Containers
-container_action	POST	/agents/{id}/containers/{containerId}	Containers
 container_status_counts	GET	/agents/{id}/containers/counts	Containers
-convert_docker_run	POST	/agents/{id}/system/convert	System
-create_container	POST	/agents/{id}/containers	Containers
-create_environment	POST	/agents	Environments
 create_network	POST	/agents/{id}/networks	Networks
-create_project_transfer_resource	POST	/agents/{id}/projects/{projectId}/transfer/resources	Projects
+create_project	POST	/agents/{id}/projects	Projects
 create_volume	POST	/agents/{id}/volumes	Volumes
-delete_container	DELETE	/agents/{id}/containers/{containerId}	Containers
-delete_environment	DELETE	/agents/{id}	Environments
-delete_event	DELETE	/events/{eventId}	Events
-delete_events	DELETE	/events	Events
-delete_network	DELETE	/agents/{id}/networks/{networkId}	Networks
-deploy_project	POST	/agents/{id}/projects/{projectId}/deploy	Projects
-destroy_project	DELETE	/agents/{id}/projects/{projectId}	Projects
+deploy_project	POST	/agents/{id}/projects/{projectId}/deploy?action=up	Projects
 df	GET	/agents/{id}/system/df	System
 download_container_logs	GET	/agents/{id}/containers/{containerId}/logs/download	Containers
-edit_container	PUT	/agents/{id}/containers/{containerId}/config	Containers
-generate_compose	POST	/agents/{id}/containers/compose	Containers
 get_activity	GET	/agents/{id}/activities/{activityId}	Activities
 get_app_version	GET	/app/version	Version
 get_container	GET	/agents/{id}/containers/{containerId}	Containers
@@ -49,7 +30,6 @@ get_image_history	GET	/agents/{id}/images/{name}/history	Images
 get_image_release_notes	GET	/agents/{id}/images/updates/releasenotes	Image Updates
 get_image_usage_counts	GET	/agents/{id}/images/counts	Images
 get_image_vulnerabilities	GET	/agents/{id}/images/{imageId}/vulnerabilities	Vulnerabilities
-get_image_vulnerability_summaries	POST	/agents/{id}/images/vulnerabilities/summaries	Vulnerabilities
 get_image_vulnerability_summary	GET	/agents/{id}/images/{imageId}/vulnerabilities/summary	Vulnerabilities
 get_network	GET	/agents/{id}/networks/{networkId}	Networks
 get_network_topology	GET	/agents/{id}/networks/topology	Networks
@@ -59,7 +39,6 @@ get_project_revision	GET	/agents/{id}/projects/{projectId}/revisions/{revisionId
 get_project_runtime	GET	/agents/{id}/projects/{projectId}/runtime	Projects
 get_project_status_counts	GET	/agents/{id}/projects/counts	Projects
 get_project_updates	GET	/agents/{id}/projects/{projectId}/updates	Projects
-get_swarm_task_hostnames	POST	/agents/{id}/containers/swarm-tasks/hostnames	Containers
 get_update_info_by_refs	GET	/agents/{id}/images/updates/refs	Image Updates
 get_update_summary	GET	/agents/{id}/images/updates/summary	Image Updates
 get_version	GET	/version	Version
@@ -69,10 +48,7 @@ get_volume_usage	GET	/agents/{id}/volumes/{volumeName}/usage	Volumes
 get_volume_usage_counts	GET	/agents/{id}/volumes/counts	Volumes
 get_vulnerability_scanner_status	GET	/agents/{id}/vulnerabilities/scanner	Vulnerabilities
 health_check	GET	/health	Health
-health_check_head	HEAD	/health	Health
 health_ready	GET	/health/ready	Health
-ignore_vulnerability	POST	/agents/{id}/vulnerabilities/ignored	Vulnerabilities
-import_project_archive	POST	/agents/{id}/projects/import	Projects
 list_activities	GET	/agents/{id}/activities	Activities
 list_containers	GET	/agents/{id}/containers	Containers
 list_environment_vulnerabilities	GET	/agents/{id}/vulnerabilities/all	Vulnerabilities
@@ -93,37 +69,18 @@ list_project_tags	GET	/agents/{id}/projects/tags	Projects
 list_projects	GET	/agents/{id}/projects	Projects
 list_recent_environment_events	GET	/agents/{id}/events	Events
 list_volumes	GET	/agents/{id}/volumes	Volumes
-network_container_action	POST	/agents/{id}/networks/{networkId}	Networks
 network_counts	GET	/agents/{id}/networks/counts	Networks
-patch_image	POST	/agents/{id}/images/{imageId}/patch	Images
-preflight_project_transfer	POST	/agents/{id}/projects/{projectId}/transfer/preflight	Projects
-project_action	POST	/agents/{id}/projects/{projectId}	Projects
-prune_all	POST	/agents/{id}/system/prune	System
-prune_images	POST	/agents/{id}/images/prune	Images
-prune_networks	POST	/agents/{id}/networks/prune	Networks
-prune_volumes	POST	/agents/{id}/volumes/prune	Volumes
 pull_image	POST	/agents/{id}/images/pull	Images
+pull_project_images	POST	/agents/{id}/projects/{projectId}/deploy?action=pull	Projects
 redeploy_container	POST	/agents/{id}/containers/{containerId}/redeploy	Containers
-remove_image	DELETE	/agents/{id}/images/{imageId}	Images
-remove_volume	DELETE	/agents/{id}/volumes/{volumeName}	Volumes
-rename_volume	POST	/agents/{id}/volumes/{volumeName}/rename	Volumes
-restart_environment_tunnel	POST	/agents/{id}/tunnel/restart	Environments
-run_project_job	POST	/agents/{id}/projects/{projectId}/jobs/{jobName}/run	Projects
-scan_image_vulnerabilities	POST	/agents/{id}/images/{imageId}/vulnerabilities/scan	Vulnerabilities
+redeploy_project	POST	/agents/{id}/projects/{projectId}/deploy?action=redeploy	Projects
+restart_container	POST	/agents/{id}/containers/{containerId}?action=restart	Containers
+restart_project	POST	/agents/{id}/projects/{projectId}?action=restart	Projects
 search_images	GET	/agents/{id}/images/search	Images
-set_container_auto_update	PUT	/agents/{id}/containers/{containerId}/autoupdate	Containers
-start_project_transfer	POST	/agents/{id}/projects/{projectId}/transfer	Projects
-start_upgrade_job	POST	/agents/{id}/system/upgrade/jobs	System
+start_container	POST	/agents/{id}/containers/{containerId}?action=start	Containers
+stop_container	POST	/agents/{id}/containers/{containerId}?action=stop	Containers
 sync_environment	POST	/agents/{id}/sync	Environments
-system_containers_action	POST	/agents/{id}/system/containers	System
-system_health	HEAD	/agents/{id}/system/health	System
-tag_image	POST	/agents/{id}/images/{name}/tag	Images
-test_connection	POST	/agents/{id}/test	Environments
-trigger_upgrade	POST	/agents/{id}/system/upgrade	System
-unignore_vulnerability	DELETE	/agents/{id}/vulnerabilities/ignored/{ignoreId}	Vulnerabilities
 update_container	POST	/agents/{id}/containers/{containerId}/update	Updater
-update_environment	PATCH	/agents/{id}	Environments
 update_project	PATCH	/agents/{id}/projects/{projectId}	Projects
-update_project_tag	PATCH	/agents/{id}/projects/{projectId}/tags	Projects
-upload_image	POST	/agents/{id}/images/upload	Images
+update_project_services	POST	/agents/{id}/projects/{projectId}?action=updateservices	Projects
 wait_for_environment_changes	GET	/agents/{id}/events/changes	Events

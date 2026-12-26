@@ -16,7 +16,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/WackEarl/arcane-mcp/internal/openapi"
+	"github.com/WackEarl/arcane-mcp/internal/policy"
+	"github.com/WackEarl/arcane-mcp/internal/tools"
 )
 
 // MaxPathParamLen is the longest accepted path parameter value.
@@ -59,14 +60,33 @@ type request struct {
 	path   string // path template filled, escaped, without the server prefix
 	query  url.Values
 	body   []byte
+	// contentType of the body; empty means JSON.
+	contentType string
+	// class of the tool, checked against the mode before anything is sent.
+	class  policy.Class
+	stream bool
 }
 
-// buildRequest checks args against op and fills the request.
-func buildRequest(op openapi.Operation, args map[string]any) (request, error) {
-	req := request{method: op.Method, query: url.Values{}}
+// buildRequest checks args against the tool and fills the request.
+func buildRequest(tool tools.Tool, args map[string]any) (request, error) {
+	op := tool.Op
+	req := request{method: op.Method, query: url.Values{}, class: classOf(tool), stream: tool.Stream}
 	known := map[string]bool{}
 	pathValues := map[string]string{}
+	if tool.Multipart {
+		// The flat arguments of create_project become the body.
+		for _, name := range []string{"name", "composeContent", "envContent", "tags"} {
+			known[name] = true
+		}
+		op.Body = nil
+	}
+	if tool.NoBody {
+		op.Body = nil
+	}
 	for _, p := range op.Parameters {
+		if tool.Action != "" && p.In == "query" && p.Name == "action" {
+			continue
+		}
 		known[p.Name] = true
 		val, present := args[p.Name]
 		if !present || val == nil {
@@ -99,11 +119,20 @@ func buildRequest(op openapi.Operation, args map[string]any) (request, error) {
 		}
 	}
 
+	if tool.Action != "" {
+		req.query.Set("action", tool.Action)
+	}
+
 	path, err := fillPath(op.Path, pathValues)
 	if err != nil {
 		return req, err
 	}
 	req.path = path
+
+	if tool.Multipart {
+		req.body, req.contentType, err = projectBody(args)
+		return req, err
+	}
 
 	if op.Body != nil {
 		body, present := args["body"]
@@ -111,6 +140,21 @@ func buildRequest(op openapi.Operation, args map[string]any) (request, error) {
 			obj, ok := body.(map[string]any)
 			if !ok {
 				return req, argErr("argument \"body\" must be an object")
+			}
+			// Without regard to case: Arcane matches field names that way.
+			for field, value := range obj {
+				for _, banned := range tool.Forbidden {
+					if strings.EqualFold(field, banned) {
+						return req, argErr("body field %q is not allowed", banned)
+					}
+				}
+				// Every spelling counts, the same blank rule as in Arcane.
+				for _, name := range tool.NonBlank {
+					text, isText := value.(string)
+					if strings.EqualFold(field, name) && isText && strings.TrimSpace(text) == "" {
+						return req, argErr("body field %q must not be empty", name)
+					}
+				}
 			}
 			data, err := json.Marshal(obj)
 			if err != nil {

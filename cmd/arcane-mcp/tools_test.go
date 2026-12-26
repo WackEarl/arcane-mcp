@@ -34,12 +34,15 @@ func TestToolsCommand(t *testing.T) {
 		t.Errorf("read-only output = %q, want %q", got, want)
 	}
 
+	// The writing modes need the catalog operations, which only a full spec
+	// has.
 	out.Reset()
-	if code := run(t.Context(), config.OSEnv(), []string{"tools", "--spec-file", spec, "--mode", "read-write"}, &out, &errOut); code != exitOK {
-		t.Fatalf("exit = %d", code)
+	errOut.Reset()
+	if code := run(t.Context(), config.OSEnv(), []string{"tools", "--spec-file", spec, "--mode", "read-write"}, &out, &errOut); code != exitUsage {
+		t.Fatalf("exit = %d, want %d", code, exitUsage)
 	}
-	if got, want := out.String(), "list_c\tGET\t/c\tContainers\nmake_c\tPOST\t/c\tContainers\n"; got != want {
-		t.Errorf("read-write output = %q, want %q", got, want)
+	if !strings.Contains(errOut.String(), `catalog operation missing in the spec: tool "start_container"`) {
+		t.Errorf("stderr = %q", errOut.String())
 	}
 }
 

@@ -71,20 +71,14 @@ func Serve(ctx context.Context, env config.Env, version string, stderr io.Writer
 		tokens = append(tokens, t.Reveal())
 		secrets = append(secrets, t.Reveal())
 	}
-	client, err := upstream.New(upstream.Options{
-		BaseURL: cfg.URL, Prefix: upstream.Prefix(doc.BasePath), APIKey: cfg.APIKey.Reveal(),
-		Mode: cfg.Mode, CAPEM: cfg.CAPEM, CallTimeout: cfg.CallTimeout,
-		MaxJSONBytes: cfg.MaxJSONBytes, MaxTextBytes: cfg.MaxTextBytes, MaxInflight: cfg.MaxInflight,
-		Version: version, Redactor: redact.New(secrets, pol.RedactPatterns()),
-	})
+	client, err := upstream.New(upstreamOptions(cfg, doc.BasePath, version, redact.New(secrets, pol.RedactPatterns())))
 	if err != nil {
 		fmt.Fprintln(stderr, "arcane-mcp:", err)
 		return ExitUsage
 	}
-	srv, err := server.New(server.Options{
-		Table: table, Caller: client, Tokens: tokens, Mode: cfg.Mode,
-		Version: version, CallTimeout: cfg.CallTimeout, Logger: log,
-	})
+	opts := serverOptions(cfg, version)
+	opts.Table, opts.Caller, opts.Tokens, opts.Logger = table, client, tokens, log
+	srv, err := server.New(opts)
 	if err != nil {
 		fmt.Fprintln(stderr, "arcane-mcp:", err)
 		return ExitFailure
@@ -106,6 +100,24 @@ func Serve(ctx context.Context, env config.Env, version string, stderr io.Writer
 	}
 	log.InfoContext(ctx, "stopped")
 	return ExitOK
+}
+
+// upstreamOptions and serverOptions hand the settings of the configuration
+// to the Arcane client and the MCP server.
+func upstreamOptions(cfg *config.Config, basePath, version string, redactor *redact.Redactor) upstream.Options {
+	return upstream.Options{
+		BaseURL: cfg.URL, Prefix: upstream.Prefix(basePath), APIKey: cfg.APIKey.Reveal(),
+		Mode: cfg.Mode, CAPEM: cfg.CAPEM, CallTimeout: cfg.CallTimeout, WriteTimeout: cfg.WriteTimeout,
+		MaxJSONBytes: cfg.MaxJSONBytes, MaxTextBytes: cfg.MaxTextBytes, MaxInflight: cfg.MaxInflight,
+		Version: version, Redactor: redactor,
+	}
+}
+
+func serverOptions(cfg *config.Config, version string) server.Options {
+	return server.Options{
+		Mode: cfg.Mode, Version: version,
+		CallTimeout: cfg.CallTimeout, WriteCallTimeout: cfg.WriteTimeout,
+	}
 }
 
 func loadPolicy(cfg *config.Config) (*policy.Policy, error) {

@@ -67,7 +67,13 @@ func (r *Resolver) resolve(v any, depth int, stack []string) any {
 	switch t := v.(type) {
 	case map[string]any:
 		if ref, ok := t["$ref"].(string); ok {
-			return r.follow(ref, depth, stack)
+			resolved := r.follow(ref, depth, stack)
+			// Of the keywords beside a $ref only readOnly is kept: it decides
+			// whether a property belongs in a request body.
+			if m, ok := resolved.(map[string]any); ok && t["readOnly"] == true {
+				m["readOnly"] = true
+			}
+			return resolved
 		}
 		out := make(map[string]any, len(t))
 		for k, val := range t {

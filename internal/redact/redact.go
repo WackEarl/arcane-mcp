@@ -21,20 +21,96 @@ const Mask = "***"
 // appears: a one-letter key would otherwise mask every letter of a response.
 const minSecretLen = 4
 
-const sensitive = `password|passwd|secret|token|apikey|api_key|private_key|credential|authorization`
+// The words that make a name sensitive wherever they appear in it.
+// "authorization" is separate: in YAML lines it is left to the Bearer and
+// Basic rules.
+const words = `password|passwd|secret|token|apikey|api_key|private_key|credential|requirepass`
 
 var (
-	keyNames = regexp.MustCompile(`(?i)` + sensitive)
-	// NAME=VALUE where NAME contains a sensitive word: Docker Env entries,
-	// .env text, log lines. The value is a quoted string or up to the next
-	// whitespace.
-	assignment = regexp.MustCompile(`(?i)([A-Za-z0-9_.\-]*(?:` + sensitive + `)[A-Za-z0-9_.\-]*)=("[^"]*"|'[^']*'|\S*)`)
+	anyWord  = regexp.MustCompile(`(?i)` + words + `|authorization`)
+	yamlWord = regexp.MustCompile(`(?i)` + words)
+	// pass, pwd and pw only as a whole segment of a name: DB_PASS and
+	// smtp-pwd, but not BYPASS or PASSENGER.
+	passSegment = regexp.MustCompile(`(?i)(^|[_.\-])(pass|pwd|pw)($|[_.\-])`)
+	// _key, -key and .key at the end of a name: JWT_KEY, x-api-key.
+	keySuffix = regexp.MustCompile(`(?i)[_.\-]key$`)
+
+	// NAME= of an assignment: Docker Env entries, .env text, log lines,
+	// --flag=value. The value is read separately, so that a harmless name
+	// does not swallow a sensitive assignment inside its value.
+	assignName = regexp.MustCompile(`[A-Za-z0-9_.\-]+=`)
+	// A quoted string or everything up to the next whitespace.
+	assignValue = regexp.MustCompile(`^("[^"]*"|'[^']*'|\S*)`)
 	// NAME: value at the start of a line (YAML mappings, compose files).
-	// "authorization" is left to the Bearer and Basic rules below.
-	yamlAssignment = regexp.MustCompile(`(?im)^([ \t]*(?:-[ \t]+)?[A-Za-z0-9_.\-]*(?:password|passwd|secret|token|apikey|api_key|private_key|credential)[A-Za-z0-9_.\-]*[ \t]*:[ \t]*)(\S[^\r\n]*)$`)
-	bearer         = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
-	basic          = regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}`)
+	yamlLine = regexp.MustCompile(`(?m)^([ \t]*(?:-[ \t]+)?([A-Za-z0-9_.\-]+)[ \t]*:[ \t]*)(\S[^\r\n]*)$`)
+	// scheme://user:password@host; the user may be empty.
+	urlPassword = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://[^/?#\s:"'<>]*:)[^/?#\s"'<>]+@`)
+	// --flag or -flag followed by blanks; the value is read separately.
+	flagName  = regexp.MustCompile(`-{1,2}[A-Za-z][A-Za-z0-9_.\-]*[ \t]+`)
+	flagValue = regexp.MustCompile(`^("[^"]*"|'[^']*'|[^\s"'\-]\S*)`)
+	// A whole string that is a flag without a value (an argv element).
+	bareFlag = regexp.MustCompile(`^-{1,2}[A-Za-z][A-Za-z0-9_.\-]*$`)
+
+	bearer = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
+	basic  = regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}`)
 )
+
+// sensitiveName reports whether the value belonging to name is a secret.
+// Leading dashes of a flag are not part of the name.
+func sensitiveName(name string, word *regexp.Regexp) bool {
+	name = strings.TrimLeft(name, "-")
+	return word.MatchString(name) || passSegment.MatchString(name) || keySuffix.MatchString(name)
+}
+
+// maskAfter masks the value that follows each match of name in s, if keep
+// accepts the match. value must be anchored at the start.
+func maskAfter(s string, name, value *regexp.Regexp, keep func(start int, match string) bool) string {
+	var b strings.Builder
+	done := 0
+	for _, m := range name.FindAllStringIndex(s, -1) {
+		if m[0] < done || !keep(m[0], s[m[0]:m[1]]) {
+			continue
+		}
+		v := value.FindString(s[m[1]:])
+		if v == "" {
+			continue
+		}
+		b.WriteString(s[done:m[1]])
+		b.WriteString(Mask)
+		done = m[1] + len(v)
+	}
+	if done == 0 {
+		return s
+	}
+	b.WriteString(s[done:])
+	return b.String()
+}
+
+func maskAssignments(s string) string {
+	return maskAfter(s, assignName, assignValue, func(_ int, m string) bool {
+		return sensitiveName(strings.TrimSuffix(m, "="), anyWord)
+	})
+}
+
+func maskFlags(s string) string {
+	return maskAfter(s, flagName, flagValue, func(start int, m string) bool {
+		// A dash inside a word ("db-password is wrong") is not a flag.
+		if start > 0 && !strings.ContainsRune(" \t\r\n\"'[(,;=", rune(s[start-1])) {
+			return false
+		}
+		return sensitiveName(strings.TrimRight(m, " \t"), anyWord)
+	})
+}
+
+func maskYAML(s string) string {
+	return yamlLine.ReplaceAllStringFunc(s, func(line string) string {
+		m := yamlLine.FindStringSubmatch(line)
+		if !sensitiveName(m[2], yamlWord) {
+			return line
+		}
+		return m[1] + Mask
+	})
+}
 
 // Redactor masks secrets. It is immutable and safe for concurrent use.
 type Redactor struct {
@@ -69,10 +145,12 @@ func (r *Redactor) Text(s string) string {
 	if r.secrets != nil {
 		s = r.secrets.Replace(s)
 	}
-	s = assignment.ReplaceAllString(s, "${1}="+Mask)
-	s = yamlAssignment.ReplaceAllString(s, "${1}"+Mask)
+	s = urlPassword.ReplaceAllString(s, "${1}"+Mask+"@")
+	s = maskAssignments(s)
+	s = maskYAML(s)
 	s = bearer.ReplaceAllString(s, "Bearer "+Mask)
 	s = basic.ReplaceAllString(s, "Basic "+Mask)
+	s = maskFlags(s)
 	for _, re := range r.additive {
 		s = re.ReplaceAllString(s, Mask)
 	}
@@ -101,7 +179,12 @@ func (r *Redactor) value(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
 		for k, val := range t {
-			if _, isString := val.(string); isString && keyNames.MatchString(k) {
+			// The content of a .env file is the source of secrets itself.
+			if strings.EqualFold(k, "envContent") && val != nil {
+				t[k] = Mask
+				continue
+			}
+			if _, isString := val.(string); isString && sensitiveName(k, anyWord) {
 				t[k] = Mask
 				continue
 			}
@@ -109,7 +192,16 @@ func (r *Redactor) value(v any) any {
 		}
 		return t
 	case []any:
+		// An argv array keeps a flag and its value in two elements.
+		secretNext := false
 		for i, val := range t {
+			s, isString := val.(string)
+			if secretNext && isString && !strings.HasPrefix(s, "-") {
+				t[i] = Mask
+				secretNext = false
+				continue
+			}
+			secretNext = isString && bareFlag.MatchString(s) && sensitiveName(s, anyWord)
 			t[i] = r.value(val)
 		}
 		return t

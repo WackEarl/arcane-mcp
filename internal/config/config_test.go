@@ -56,7 +56,7 @@ func TestLoadDefaults(t *testing.T) {
 	want := &Config{
 		URL: "http://arcane:3552", APIKey: "key-value", Tokens: []Secret{tokenA, tokenB},
 		Listen: ":8080", Mode: policy.ReadOnly,
-		SpecWait: 120 * time.Second, CallTimeout: 30 * time.Second,
+		SpecWait: 120 * time.Second, CallTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second,
 		MaxJSONBytes: 262144, MaxTextBytes: 262144, MaxInflight: 8, LogLevel: slog.LevelInfo,
 	}
 	if diff := cmp.Diff(want, c, cmpopts.EquateEmpty()); diff != "" {

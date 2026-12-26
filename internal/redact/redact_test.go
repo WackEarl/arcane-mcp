@@ -109,6 +109,8 @@ func FuzzRedact(f *testing.F) {
 	for _, s := range []string{
 		``, `DB_PASSWORD=hunter2`, `{"apiKey":"abc"}`, `Authorization: Bearer a.b`,
 		`["A=1",{"token":"x"}]`, `"`, `{"a":{`, `PASSWORD="unterminated`,
+		`DB_PASS=a JWT_KEY: b`, `redis://:pw@h`, `--requirepass hunter2 --password=x`,
+		`{"Cmd":["--requirepass","x"],"x-api-key":"k"}`, `--token "`, `a://u:@h`, `=`, `- :`,
 	} {
 		f.Add(s)
 	}

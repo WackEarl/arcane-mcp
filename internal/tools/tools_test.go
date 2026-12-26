@@ -95,8 +95,8 @@ func TestToolNamesStable(t *testing.T) {
 	t.Parallel()
 
 	doc := mini(t)
-	first := Golden(build(t, doc, policy.ReadWrite, policy.File{}))
-	second := Golden(build(t, doc, policy.ReadWrite, policy.File{}))
+	first := Golden(build(t, doc, policy.ReadOnly, policy.File{}))
+	second := Golden(build(t, doc, policy.ReadOnly, policy.File{}))
 	if first != second {
 		t.Errorf("two builds differ:\n%s\n%s", first, second)
 	}
@@ -111,23 +111,21 @@ func TestBuildPolicy(t *testing.T) {
 	if diff := cmp.Diff(wantRO, ro); diff != "" {
 		t.Errorf("read-only (-want +got):\n%s", diff)
 	}
-	rw := Golden(build(t, doc, policy.ReadWrite, policy.File{}))
-	for _, name := range []string{"container_delete", "update_container"} {
-		if !strings.Contains(rw, name+"\t") {
-			t.Errorf("read-write lacks %s:\n%s", name, rw)
-		}
+	// The mini spec has none of the catalog operations: a writing mode must
+	// not start with tools silently missing.
+	p, err := policy.Default(policy.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, hidden := range []string{"list_users", "event_stream"} {
-		if strings.Contains(rw, hidden) {
-			t.Errorf("%s is exposed:\n%s", hidden, rw)
-		}
+	if _, err := Build(doc, p); !errors.Is(err, ErrCatalog) {
+		t.Errorf("err = %v, want ErrCatalog", err)
 	}
 }
 
 func TestSchemaAndAnnotations(t *testing.T) {
 	t.Parallel()
 
-	tbl := build(t, mini(t), policy.ReadWrite, policy.File{})
+	tbl := build(t, mini(t), policy.ReadOnly, policy.File{})
 
 	list, ok := tbl.Lookup("list_containers")
 	if !ok {
@@ -150,22 +148,6 @@ func TestSchemaAndAnnotations(t *testing.T) {
 	}
 	if !strings.HasSuffix(list.Description, "Arcane GET /environments/{id}/containers (tag: Containers)") {
 		t.Errorf("description = %q", list.Description)
-	}
-
-	del, _ := tbl.Lookup("container_delete")
-	if !del.Destructive || !del.Idempotent || del.ReadOnly {
-		t.Errorf("DELETE annotations = %+v", del)
-	}
-	put, _ := tbl.Lookup("update_container")
-	if put.Destructive || !put.Idempotent {
-		t.Errorf("PUT annotations = %+v", put)
-	}
-	props := put.InputSchema["properties"].(map[string]any)
-	if _, ok := props["body"]; !ok {
-		t.Error("PUT schema has no body property")
-	}
-	if diff := cmp.Diff([]string{"body", "cid", "id"}, put.InputSchema["required"]); diff != "" {
-		t.Errorf("required (-want +got):\n%s", diff)
 	}
 
 	for _, tool := range tbl.All() {
@@ -202,13 +184,13 @@ func checkSchema(t *testing.T, tool Tool) {
 func TestSchemaCycleIsEmpty(t *testing.T) {
 	t.Parallel()
 
-	doc, err := openapi.Parse([]byte(`{"openapi":"3.1.0","paths":{"/a":{"post":{"operationId":"A","tags":["Containers"],
+	doc, err := openapi.Parse([]byte(`{"openapi":"3.1.0","paths":{"/a":{"get":{"operationId":"A","tags":["Containers"],
  "requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/N"}}}}}}},
  "components":{"schemas":{"N":{"type":"object","properties":{"n":{"$ref":"#/components/schemas/N"}}}}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tbl := build(t, doc, policy.ReadWrite, policy.File{})
+	tbl := build(t, doc, policy.ReadOnly, policy.File{})
 	tool, _ := tbl.Lookup("a")
 	body := tool.InputSchema["properties"].(map[string]any)["body"].(map[string]any)
 	if n := body["properties"].(map[string]any)["n"].(map[string]any); len(n) != 0 {
@@ -281,7 +263,7 @@ func TestFixtureNamesAndSchemas(t *testing.T) {
 		}
 		seen[name] = op.Method + " " + op.Path
 	}
-	tbl := build(t, doc, policy.ReadWrite, policy.File{})
+	tbl := build(t, doc, policy.ReadWriteDelete, policy.File{})
 	if tbl.Len() == 0 {
 		t.Fatal("no tools")
 	}
@@ -298,6 +280,7 @@ func TestGolden(t *testing.T) {
 	}{
 		{"tools-readonly.golden", policy.ReadOnly},
 		{"tools-readwrite.golden", policy.ReadWrite},
+		{"tools-read-write-delete.golden", policy.ReadWriteDelete},
 	} {
 		got := Golden(build(t, doc, tt.mode, policy.File{}))
 		path := filepath.Join("..", "..", "testdata", tt.file)

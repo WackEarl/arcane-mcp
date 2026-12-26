@@ -44,7 +44,7 @@ jobs:
       - name: Fuzz the redaction (short)
         run: go test -run '^$' -fuzz '^FuzzRedact$' -fuzztime 15s ./internal/redact
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -show verbose ./...
 
   lint:
     runs-on: ubuntu-latest

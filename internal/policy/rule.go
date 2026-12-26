@@ -1,10 +1,10 @@
 // Package policy decides which OpenAPI operations become MCP tools.
 //
-// An operation is exposed when it passes, in order: the mode (read-only
-// exposes GET only), the hard exclusions that nothing can lift
-// (streams, WebSockets, shells), the built-in default denials (lifted only
-// by unsafe_allow), the allowlist, and finally the denylist, which always
-// wins.
+// A GET operation is exposed when it passes, in order: the hard exclusions
+// that nothing can lift (streams, WebSockets, shells), the built-in default
+// denials (lifted only by unsafe_allow), the allowlist, and finally the
+// denylist, which always wins. Every other method is a tool only as a
+// catalog entry that the mode allows; see DecideCatalog.
 package policy
 
 import (
