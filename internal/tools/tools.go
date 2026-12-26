@@ -63,6 +63,68 @@ type Tool struct {
 	NoBody    bool
 	Stream    bool
 	Multipart bool
+	// FixedRoutes are the path templates of other operations that a value of
+	// a path parameter could reach: same method and number of segments, but
+	// fixed text where this tool has a parameter.
+	FixedRoutes []string
+}
+
+// ReservedParam returns the name of a path parameter whose value makes the
+// filled path that of one of the FixedRoutes, or "" if there is none.
+func (t Tool) ReservedParam(values map[string]string) string {
+	own := strings.Split(t.Op.Path, "/")
+	for _, route := range t.FixedRoutes {
+		hit := ""
+		for i, seg := range strings.Split(route, "/") {
+			name, isParam := pathParam(own[i])
+			if _, open := pathParam(seg); !isParam || open {
+				continue
+			}
+			if values[name] != seg {
+				hit = ""
+				break
+			}
+			hit = name
+		}
+		if hit != "" {
+			return hit
+		}
+	}
+	return ""
+}
+
+// pathParam returns the name of a path segment that is a parameter.
+func pathParam(seg string) (string, bool) {
+	name, ok := strings.CutPrefix(seg, "{")
+	if !ok {
+		return "", false
+	}
+	return strings.CutSuffix(name, "}")
+}
+
+// fixedRoutes finds the FixedRoutes of op among all operations of the spec,
+// also those that are never tools: Arcane serves them all.
+func fixedRoutes(op openapi.Operation, all []openapi.Operation) []string {
+	var out []string
+	own := strings.Split(op.Path, "/")
+	for _, other := range all {
+		segs := strings.Split(other.Path, "/")
+		if other.Method != op.Method || other.Path == op.Path || len(segs) != len(own) {
+			continue
+		}
+		reachable, fixed := true, false
+		for i, seg := range segs {
+			if _, isParam := pathParam(own[i]); !isParam {
+				reachable = reachable && seg == own[i]
+			} else if _, open := pathParam(seg); !open {
+				fixed = true
+			}
+		}
+		if reachable && fixed {
+			out = append(out, other.Path)
+		}
+	}
+	return out
 }
 
 // Tag is the first tag of the operation, or "".
@@ -211,6 +273,7 @@ func catalogTools(doc *openapi.Document, pol *policy.Policy, owner map[string]op
 			NoBody:      e.NoBody,
 			Stream:      e.Stream,
 			Multipart:   e.Multipart,
+			FixedRoutes: fixedRoutes(op, doc.Operations),
 		})
 	}
 	return out, nil

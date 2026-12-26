@@ -123,6 +123,9 @@ func buildRequest(tool tools.Tool, args map[string]any) (request, error) {
 		req.query.Set("action", tool.Action)
 	}
 
+	if name := tool.ReservedParam(pathValues); name != "" {
+		return req, argErr("argument %q is not a valid path value: it names another Arcane route", name)
+	}
 	path, err := fillPath(op.Path, pathValues)
 	if err != nil {
 		return req, err

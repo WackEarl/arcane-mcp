@@ -251,3 +251,33 @@ func TestCatalogNeedsEveryOperation(t *testing.T) {
 		t.Errorf("err = %v, want the missing catalog entry", err)
 	}
 }
+
+// Which catalog tools could reach another route of the spec through a path
+// value, written out.
+func TestFixedRoutes(t *testing.T) {
+	t.Parallel()
+
+	const (
+		compose = "/agents/{id}/containers/compose"
+		imports = "/agents/{id}/projects/import"
+	)
+	want := map[string][]string{
+		"start_container":           {compose},
+		"stop_container":            {compose},
+		"restart_container":         {compose},
+		"restart_project":           {imports},
+		"update_project_services":   {imports},
+		"delete_project_deployment": {imports},
+	}
+	tbl := build(t, loadFixture(t), policy.ReadWriteDelete, policy.File{})
+	for _, name := range sortedNames(wantWriteNames, wantDeleteNames) {
+		tool, ok := tbl.Lookup(name)
+		if !ok {
+			t.Errorf("%s missing", name)
+			continue
+		}
+		if diff := cmp.Diff(want[name], tool.FixedRoutes); diff != "" {
+			t.Errorf("%s: FixedRoutes (-want +got):\n%s", name, diff)
+		}
+	}
+}

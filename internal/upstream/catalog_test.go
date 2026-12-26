@@ -210,6 +210,44 @@ func TestCatalogFixedAction(t *testing.T) {
 	refused(t, f, "pull_project_images", args{"id": "0", "projectId": "p1", "body": args{}})
 }
 
+// A path value must not turn the call into one of another fixed route.
+func TestReservedPathValues(t *testing.T) {
+	t.Parallel()
+
+	f := newCatalogFake(t, policy.ReadWriteDelete, nil, nil)
+	tests := []struct{ tool, param, reserved string }{
+		{"start_container", "containerId", "compose"},
+		{"stop_container", "containerId", "compose"},
+		{"restart_container", "containerId", "compose"},
+		{"restart_project", "projectId", "import"},
+		{"update_project_services", "projectId", "import"},
+		{"delete_project_deployment", "projectId", "import"},
+	}
+	for _, tt := range tests {
+		_, err := f.call(t, tt.tool, args{"id": "0", tt.param: tt.reserved})
+		want := fmt.Sprintf("argument %q is not a valid path value: it names another Arcane route", tt.param)
+		if ae, ok := errors.AsType[*ArgError](err); !ok || ae.Msg != want || strings.Contains(ae.Msg, tt.reserved) {
+			t.Errorf("%s %s=%s: err = %v, want ArgError %q", tt.tool, tt.param, tt.reserved, err, want)
+		}
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Fatalf("%d requests reached Arcane, want 0", n)
+	}
+
+	sent := 0
+	for _, tt := range tests {
+		for _, value := range []string{"compose-1", "Compose", "my-import"} {
+			if _, err := f.call(t, tt.tool, args{"id": "0", tt.param: value}); err != nil {
+				t.Errorf("%s %s=%s: %v", tt.tool, tt.param, value, err)
+			}
+			sent++
+		}
+	}
+	if n := len(f.requests()); n != sent {
+		t.Errorf("%d requests reached Arcane, want %d", n, sent)
+	}
+}
+
 func TestCatalogForbiddenFields(t *testing.T) {
 	t.Parallel()
 
