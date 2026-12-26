@@ -42,6 +42,8 @@ const (
 	maxErrorMessage = 500
 
 	scopedKeyHint = "the Arcane API key lacks permission for this operation (scoped key)"
+
+	mayBeRunningHint = "the operation may still be running in Arcane; check its state before retrying"
 )
 
 // CallError is the failure of a tool call. Its message is meant for the MCP
@@ -231,7 +233,7 @@ func (c *Client) send(ctx context.Context, r request) (string, error) {
 		if r.stream && sent.Load() && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return stillRunning(streamResult{})
 		}
-		return "", callErr("Arcane unreachable: %s", ctxReasonOr(ctx, "connection failed"))
+		return "", unreachable(ctx, r.class != policy.ClassRead && sent.Load(), "connection failed")
 	}
 	defer resp.Body.Close()
 
@@ -241,7 +243,7 @@ func (c *Client) send(ctx context.Context, r request) (string, error) {
 	if r.stream && mediaType(resp) == jsonStream {
 		return c.readStream(ctx, resp.Body)
 	}
-	return c.success(ctx, resp)
+	return c.success(ctx, r.class, resp)
 }
 
 func ctxReason(ctx context.Context) string {
@@ -258,6 +260,17 @@ func ctxReasonOr(ctx context.Context, fallback string) string {
 	return fallback
 }
 
+// unreachable is the error of a call that got no complete answer. changes
+// says that Arcane received a writing or deleting call: when it runs out of
+// time, the message warns that the operation may go on there.
+func unreachable(ctx context.Context, changes bool, fallback string) error {
+	reason := ctxReasonOr(ctx, fallback)
+	if changes && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		reason += "; " + mayBeRunningHint
+	}
+	return callErr("Arcane unreachable: %s", reason)
+}
+
 func mediaType(resp *http.Response) string {
 	mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil {
@@ -270,7 +283,7 @@ func isJSONType(mt string) bool {
 	return mt == "application/json" || strings.HasSuffix(mt, "+json")
 }
 
-func (c *Client) success(ctx context.Context, resp *http.Response) (string, error) {
+func (c *Client) success(ctx context.Context, class policy.Class, resp *http.Response) (string, error) {
 	if resp.StatusCode == http.StatusNoContent {
 		return "ok", nil
 	}
@@ -279,7 +292,7 @@ func (c *Client) success(ctx context.Context, resp *http.Response) (string, erro
 	case mt == "" || isJSONType(mt):
 		data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxJSON+1))
 		if err != nil {
-			return "", callErr("Arcane unreachable: %s", ctxReasonOr(ctx, "the response was cut off"))
+			return "", unreachable(ctx, class != policy.ClassRead, "the response was cut off")
 		}
 		if int64(len(data)) > c.maxJSON {
 			return "", callErr("response too large, narrow the request (limit/start/filters)")
@@ -291,7 +304,7 @@ func (c *Client) success(ctx context.Context, resp *http.Response) (string, erro
 	case strings.HasPrefix(mt, "text/") || isTextDownload(resp, mt):
 		tail, total, err := readTail(resp.Body, c.maxText)
 		if err != nil {
-			return "", callErr("Arcane unreachable: %s", ctxReasonOr(ctx, "the response was cut off"))
+			return "", unreachable(ctx, class != policy.ClassRead, "the response was cut off")
 		}
 		text := c.red.Text(string(tail))
 		if total > int64(len(tail)) {
