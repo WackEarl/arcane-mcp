@@ -375,6 +375,7 @@ func TestStreamTools(t *testing.T) {
 
 	// One line above the limit, in an answer that may be larger than it.
 	giant := `{"status":"` + strings.Repeat("x", maxStreamLine) + `"}`
+	const dropped = "a line longer than 1 MiB was dropped from the output; it may have contained an error"
 	wide := func(o *Options) { o.MaxTextBytes = 4 << 20 }
 
 	t.Run("done", func(t *testing.T) {
@@ -479,6 +480,48 @@ func TestStreamTools(t *testing.T) {
 		}
 		if strings.Contains(out, "xxxx") {
 			t.Error("the long line is in the answer")
+		}
+		if res.Note != dropped {
+			t.Errorf("note = %q, want %q", res.Note, dropped)
+		}
+	})
+	t.Run("line-too-long-timeout", func(t *testing.T) {
+		t.Parallel()
+		release := make(chan struct{})
+		defer close(release) // before the fake server closes
+		out, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", jsonStream)
+			fmt.Fprintln(w, giant)
+			_ = http.NewResponseController(w).Flush()
+			<-release
+		}, func(o *Options) { wide(o); o.WriteTimeout = time.Second })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res := decode(t, out); res.Status != "running" || res.Note != runningNote+"; "+dropped {
+			t.Errorf("status = %q, note = %q", res.Status, res.Note)
+		}
+	})
+	t.Run("line-too-long-error", func(t *testing.T) {
+		t.Parallel()
+		// Two such lines give one note.
+		_, err := run(t, stream(giant, giant, `{"error":"boom"}`), wide)
+		ce, ok := errors.AsType[*CallError](err)
+		if !ok {
+			t.Fatalf("err = %v, want a tool error", err)
+		}
+		if res := decode(t, ce.Msg); res.Status != "error" || res.Error != "boom" || res.Note != dropped {
+			t.Errorf("status = %q, error = %q, note = %q", res.Status, res.Error, res.Note)
+		}
+	})
+	t.Run("marker-from-arcane", func(t *testing.T) {
+		t.Parallel()
+		out, err := run(t, stream("[line too long]", `{"done":true}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res := decode(t, out); res.Note != "" {
+			t.Errorf("note = %q, want none", res.Note)
 		}
 	})
 	t.Run("no-binary-error", func(t *testing.T) {

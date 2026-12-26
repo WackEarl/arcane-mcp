@@ -18,6 +18,10 @@ const maxStreamLine = 1 << 20
 
 const runningNote = "the operation is still running in Arcane; follow it with the get_activity tool and the activityId"
 
+// droppedLineNote tells the caller that readLine replaced a line. Such a line
+// is not looked at, so an error in it would go unnoticed.
+const droppedLineNote = "a line longer than 1 MiB was dropped from the output; it may have contained an error"
+
 // streamResult is the answer of a streaming tool.
 type streamResult struct {
 	Status     string `json:"status"` // done, running or error
@@ -40,7 +44,12 @@ func (s streamResult) text() string {
 // stillRunning is the answer when the time limit of a streaming call ends
 // before the operation does. It is not an error.
 func stillRunning(res streamResult) (string, error) {
-	res.Status, res.Note = "running", runningNote
+	res.Status = "running"
+	if res.Note == "" {
+		res.Note = runningNote
+	} else {
+		res.Note = runningNote + "; " + res.Note
+	}
 	return res.text(), nil
 }
 
@@ -56,11 +65,14 @@ func (c *Client) readStream(ctx context.Context, body io.Reader) (string, error)
 	)
 	r := bufio.NewReaderSize(body, 32<<10)
 	for !done && fail == nil {
-		line, err := readLine(r)
+		line, dropped, err := readLine(r)
 		fail = err
 		// A line cut off by an error may end in the middle of a secret.
 		if err != nil && !errors.Is(err, io.EOF) {
 			break
+		}
+		if dropped {
+			res.Note = droppedLineNote
 		}
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
@@ -108,22 +120,21 @@ func (c *Client) readStream(ctx context.Context, body io.Reader) (string, error)
 }
 
 // readLine returns the next line without its end. A line longer than
-// maxStreamLine is read to its end and replaced by a marker.
-func readLine(r *bufio.Reader) ([]byte, error) {
-	var line []byte
-	tooLong := false
+// maxStreamLine is read to its end and replaced by a marker; dropped reports
+// that, because Arcane could send the text of the marker itself.
+func readLine(r *bufio.Reader) (line []byte, dropped bool, err error) {
 	for {
 		part, err := r.ReadSlice('\n')
-		if !tooLong {
+		if !dropped {
 			line = append(line, part...)
-			tooLong = len(line) > maxStreamLine
+			dropped = len(line) > maxStreamLine
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
-		if tooLong {
+		if dropped {
 			line = []byte("[line too long]")
 		}
-		return bytes.TrimRight(line, "\r\n"), err
+		return bytes.TrimRight(line, "\r\n"), dropped, err
 	}
 }
