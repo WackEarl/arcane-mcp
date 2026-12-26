@@ -310,29 +310,53 @@ func TestLogDownloadBinaryAndErrors(t *testing.T) {
 func TestStatusErrors(t *testing.T) {
 	t.Parallel()
 
+	// The secret is only marked by the name of its field.
+	env := `{"envContent":"canary-env ` + strings.Repeat("x", maxErrorBody) + `"}`
+	fits := `{"error":"boom","pad":""}`
+	fits = strings.Replace(fits, `""`, `"`+strings.Repeat("x", maxErrorBody-len(fits))+`"`, 1)
 	tests := []struct {
 		name   string
 		status int
 		body   string
 		want   string
+		// contentType is guessed by net/http if empty.
+		contentType string
+		// abort breaks the connection after the body.
+		abort bool
 	}{
-		{"forbidden hint", 403, `{"message":"nope"}`, "Arcane HTTP 403: nope; the Arcane API key lacks permission for this operation (scoped key)"},
-		{"unauthorized hint", 401, ``, "Arcane HTTP 401; the Arcane API key lacks permission for this operation (scoped key)"},
-		{"detail field", 422, `{"title":"Unprocessable","detail":"bad value"}`, "Arcane HTTP 422: bad value"},
-		{"plain text", 500, `boom`, "Arcane HTTP 500: boom"},
-		{"secret in the message", 500, `{"error":"failed with key ` + testKey + ` and DB_PASSWORD=hunter2"}`, "Arcane HTTP 500: failed with key *** and DB_PASSWORD=***"},
-		{"redirect is not followed", 302, ``, "Arcane HTTP 302"},
-		{"long message is cut", 500, `{"error":"` + strings.Repeat("é", 600) + `"}`, "Arcane HTTP 500: " + strings.Repeat("é", 500)},
+		{"forbidden hint", 403, `{"message":"nope"}`, "Arcane HTTP 403: nope; the Arcane API key lacks permission for this operation (scoped key)", "", false},
+		{"unauthorized hint", 401, ``, "Arcane HTTP 401; the Arcane API key lacks permission for this operation (scoped key)", "", false},
+		{"detail field", 422, `{"title":"Unprocessable","detail":"bad value"}`, "Arcane HTTP 422: bad value", "", false},
+		{"plain text", 500, `boom`, "Arcane HTTP 500: boom", "", false},
+		{"secret in the message", 500, `{"error":"failed with key ` + testKey + ` and DB_PASSWORD=hunter2"}`, "Arcane HTTP 500: failed with key *** and DB_PASSWORD=***", "", false},
+		{"redirect is not followed", 302, ``, "Arcane HTTP 302", "", false},
+		{"long message is cut", 500, `{"error":"` + strings.Repeat("é", 600) + `"}`, "Arcane HTTP 500: " + strings.Repeat("é", 500), "", false},
+		{"cut JSON", 422, env, "Arcane HTTP 422", "application/json", false},
+		{"cut JSON forbidden", 403, env, "Arcane HTTP 403; the Arcane API key lacks permission for this operation (scoped key)", "application/json", false},
+		{"cut JSON by its first character", 422, " \n" + env, "Arcane HTTP 422", "text/plain", false},
+		{"cut JSON array", 422, "[" + env + "]", "Arcane HTTP 422", "text/plain", false},
+		{"cut JSON by its type", 422, `"` + strings.Repeat("x", maxErrorBody) + `"`, "Arcane HTTP 422", "application/problem+json", false},
+		{"JSON of exactly the limit", 422, fits, "Arcane HTTP 422: boom", "application/json", false},
+		{"cut plain text", 500, strings.Repeat("x", maxErrorBody+1), "Arcane HTTP 500: " + strings.Repeat("x", 500), "text/plain", false},
+		{"connection breaks in JSON", 422, `{"envContent":"canary-env`, "Arcane HTTP 422", "application/json", true},
+		{"connection breaks in plain text", 500, "boom", "Arcane HTTP 500: boom", "text/plain", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFake(t, policy.ReadOnly, func(w http.ResponseWriter, _ *http.Request) {
+				if tt.contentType != "" {
+					w.Header().Set("Content-Type", tt.contentType)
+				}
 				if tt.status == 302 {
 					w.Header().Set("Location", "http://elsewhere.invalid/")
 				}
 				w.WriteHeader(tt.status)
 				fmt.Fprint(w, tt.body)
+				if tt.abort {
+					_ = http.NewResponseController(w).Flush()
+					panic(http.ErrAbortHandler)
+				}
 			}, nil)
 			_, err := f.client.Call(t.Context(), f.tool(t, "list_containers"), map[string]any{"id": "0"})
 			if err == nil || err.Error() != tt.want {
