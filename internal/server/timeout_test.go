@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/WackEarl/arcane-mcp/internal/openapi"
 	"github.com/WackEarl/arcane-mcp/internal/policy"
 	"github.com/WackEarl/arcane-mcp/internal/tools"
 )
@@ -37,9 +38,21 @@ func (c slowCaller) Call(ctx context.Context, _ tools.Tool, _ map[string]any) (s
 func TestServeLongWriteCallOutlivesReadTimeout(t *testing.T) {
 	t.Parallel()
 
+	doc, err := openapi.LoadFile("../../testdata/openapi-v3.4.2.json.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := policy.Default(policy.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tbl, err := tools.Build(doc, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
 	caller := slowCaller{delay: 1500 * time.Millisecond, canceled: make(chan error, 1)}
 	srv, err := New(Options{
-		Table: mustTable(t), Caller: caller, Tokens: []string{canaryToken}, Mode: policy.ReadOnly,
+		Table: tbl, Caller: caller, Tokens: []string{canaryToken}, Mode: policy.ReadWrite,
 		CallTimeout: 200 * time.Millisecond, WriteCallTimeout: 5 * time.Second,
 		ReadTimeout: 300 * time.Millisecond, Logger: slog.New(slog.DiscardHandler),
 	})
@@ -67,7 +80,7 @@ func TestServeLongWriteCallOutlivesReadTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_containers", Arguments: map[string]any{"id": "0"}})
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "restart_container", Arguments: map[string]any{"id": "0", "containerId": "c1"}})
 	if err != nil {
 		t.Fatalf("call: %v", err)
 	}

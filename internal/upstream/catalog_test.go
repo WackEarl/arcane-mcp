@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -209,6 +210,44 @@ func TestCatalogFixedAction(t *testing.T) {
 	refused(t, f, "pull_project_images", args{"id": "0", "projectId": "p1", "body": args{}})
 }
 
+// A path value must not turn the call into one of another fixed route.
+func TestReservedPathValues(t *testing.T) {
+	t.Parallel()
+
+	f := newCatalogFake(t, policy.ReadWriteDelete, nil, nil)
+	tests := []struct{ tool, param, reserved string }{
+		{"start_container", "containerId", "compose"},
+		{"stop_container", "containerId", "compose"},
+		{"restart_container", "containerId", "compose"},
+		{"restart_project", "projectId", "import"},
+		{"update_project_services", "projectId", "import"},
+		{"delete_project_deployment", "projectId", "import"},
+	}
+	for _, tt := range tests {
+		_, err := f.call(t, tt.tool, args{"id": "0", tt.param: tt.reserved})
+		want := fmt.Sprintf("argument %q is not a valid path value: it names another Arcane route", tt.param)
+		if ae, ok := errors.AsType[*ArgError](err); !ok || ae.Msg != want || strings.Contains(ae.Msg, tt.reserved) {
+			t.Errorf("%s %s=%s: err = %v, want ArgError %q", tt.tool, tt.param, tt.reserved, err, want)
+		}
+	}
+	if n := len(f.requests()); n != 0 {
+		t.Fatalf("%d requests reached Arcane, want 0", n)
+	}
+
+	sent := 0
+	for _, tt := range tests {
+		for _, value := range []string{"compose-1", "Compose", "my-import"} {
+			if _, err := f.call(t, tt.tool, args{"id": "0", tt.param: value}); err != nil {
+				t.Errorf("%s %s=%s: %v", tt.tool, tt.param, value, err)
+			}
+			sent++
+		}
+	}
+	if n := len(f.requests()); n != sent {
+		t.Errorf("%d requests reached Arcane, want %d", n, sent)
+	}
+}
+
 func TestCatalogForbiddenFields(t *testing.T) {
 	t.Parallel()
 
@@ -373,6 +412,11 @@ func TestStreamTools(t *testing.T) {
 		return newCatalogFake(t, policy.ReadWrite, h, mod).call(t, "pull_image", pull)
 	}
 
+	// One line above the limit, in an answer that may be larger than it.
+	giant := `{"status":"` + strings.Repeat("x", maxStreamLine) + `"}`
+	const dropped = "a line longer than 1 MiB was dropped from the output; it may have contained an error"
+	wide := func(o *Options) { o.MaxTextBytes = 4 << 20 }
+
 	t.Run("done", func(t *testing.T) {
 		t.Parallel()
 		out, err := run(t, stream(activity, `{"status":"Downloading"}`, `{"done":true}`), nil)
@@ -410,7 +454,7 @@ func TestStreamTools(t *testing.T) {
 		out, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", jsonStream)
 			fmt.Fprintln(w, activity)
-			fmt.Fprint(w, `{"status":"PASSWORD=half`)
+			fmt.Fprint(w, `{"token":"half-secret`)
 			_ = http.NewResponseController(w).Flush()
 			<-release
 		}, func(o *Options) { o.WriteTimeout = 300 * time.Millisecond })
@@ -421,7 +465,7 @@ func TestStreamTools(t *testing.T) {
 		if res.Status != "running" || res.ActivityID != "a-1" || res.Error != "" || !strings.Contains(res.Note, "get_activity") {
 			t.Errorf("result = %+v", res)
 		}
-		if strings.Contains(out, "half") {
+		if strings.Contains(out, "half-secret") {
 			t.Errorf("a cut line is in the answer: %s", out)
 		}
 	})
@@ -463,6 +507,62 @@ func TestStreamTools(t *testing.T) {
 			t.Errorf("tail (%d bytes) = %q", len(res.OutputTail), res.OutputTail)
 		}
 	})
+	t.Run("line-too-long", func(t *testing.T) {
+		t.Parallel()
+		out, err := run(t, stream(activity, giant, `{"done":true}`), wide)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := decode(t, out)
+		if res.Status != "done" || !strings.Contains(res.OutputTail, "[line too long]") {
+			t.Errorf("status = %q, tail of %d bytes", res.Status, len(res.OutputTail))
+		}
+		if strings.Contains(out, "xxxx") {
+			t.Error("the long line is in the answer")
+		}
+		if res.Note != dropped {
+			t.Errorf("note = %q, want %q", res.Note, dropped)
+		}
+	})
+	t.Run("line-too-long-timeout", func(t *testing.T) {
+		t.Parallel()
+		release := make(chan struct{})
+		defer close(release) // before the fake server closes
+		out, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", jsonStream)
+			fmt.Fprintln(w, giant)
+			_ = http.NewResponseController(w).Flush()
+			<-release
+		}, func(o *Options) { wide(o); o.WriteTimeout = time.Second })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res := decode(t, out); res.Status != "running" || res.Note != runningNote+"; "+dropped {
+			t.Errorf("status = %q, note = %q", res.Status, res.Note)
+		}
+	})
+	t.Run("line-too-long-error", func(t *testing.T) {
+		t.Parallel()
+		// Two such lines give one note.
+		_, err := run(t, stream(giant, giant, `{"error":"boom"}`), wide)
+		ce, ok := errors.AsType[*CallError](err)
+		if !ok {
+			t.Fatalf("err = %v, want a tool error", err)
+		}
+		if res := decode(t, ce.Msg); res.Status != "error" || res.Error != "boom" || res.Note != dropped {
+			t.Errorf("status = %q, error = %q, note = %q", res.Status, res.Error, res.Note)
+		}
+	})
+	t.Run("marker-from-arcane", func(t *testing.T) {
+		t.Parallel()
+		out, err := run(t, stream("[line too long]", `{"done":true}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res := decode(t, out); res.Note != "" {
+			t.Errorf("note = %q, want none", res.Note)
+		}
+	})
 	t.Run("no-binary-error", func(t *testing.T) {
 		t.Parallel()
 		for _, name := range []string{"pull_image", "deploy_project", "redeploy_project", "pull_project_images"} {
@@ -474,6 +574,110 @@ func TestStreamTools(t *testing.T) {
 			if out, err := f.call(t, name, a); err != nil || decode(t, out).Status != "done" {
 				t.Errorf("%s: out = %q, err = %v", name, out, err)
 			}
+		}
+	})
+}
+
+// A catalog tool has the write timeout, not the limit of the read tools.
+func TestWriteToolUsesWriteTimeout(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	defer close(release) // before the fake server closes
+	f := newCatalogFake(t, policy.ReadWrite, func(http.ResponseWriter, *http.Request) { <-release },
+		func(o *Options) { o.CallTimeout, o.WriteTimeout = 5*time.Second, 300*time.Millisecond })
+	start := time.Now()
+	_, err := f.call(t, "restart_container", args{"id": "0", "containerId": "c1"})
+	if took := time.Since(start); err == nil || took >= 2*time.Second {
+		t.Errorf("restart_container: err = %v after %s, want a timeout after 300ms", err, took)
+	}
+}
+
+// Only a writing call that Arcane received and that runs out of time gets the
+// warning that the operation may go on.
+func TestWriteTimeoutHint(t *testing.T) {
+	t.Parallel()
+
+	const (
+		plain  = "Arcane unreachable: timeout"
+		hinted = plain + "; the operation may still be running in Arcane; check its state before retrying"
+	)
+	container := args{"id": "0", "containerId": "c1"}
+	short := func(o *Options) { o.CallTimeout, o.WriteTimeout = 300*time.Millisecond, 300*time.Millisecond }
+	// begun sends the headers and the start of a body, nothing if both are
+	// empty, and then hangs.
+	hang := func(release <-chan struct{}, contentType, begun string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			if contentType != "" {
+				w.Header().Set("Content-Type", contentType)
+				fmt.Fprint(w, begun)
+				_ = http.NewResponseController(w).Flush()
+			}
+			<-release
+		}
+	}
+
+	for _, tt := range []struct {
+		name, tool, contentType, begun, want string
+	}{
+		{"write without headers", "restart_container", "", "", hinted},
+		{"write in a JSON body", "restart_container", "application/json", `{"a":`, hinted},
+		{"write in a text body", "restart_container", "text/plain", "begun", hinted},
+		{"delete without headers", "delete_container", "", "", hinted},
+		{"read without headers", "get_container", "", "", plain},
+		{"read in a JSON body", "get_container", "application/json", `{"a":`, plain},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			release := make(chan struct{})
+			defer close(release) // before the fake server closes
+			f := newCatalogFake(t, policy.ReadWriteDelete, hang(release, tt.contentType, tt.begun), short)
+			if _, err := f.call(t, tt.tool, container); err == nil || err.Error() != tt.want {
+				t.Errorf("%s: err = %v, want %q", tt.tool, err, tt.want)
+			}
+		})
+	}
+	t.Run("stream without headers", func(t *testing.T) {
+		t.Parallel()
+		release := make(chan struct{})
+		defer close(release)
+		f := newCatalogFake(t, policy.ReadWrite, hang(release, "", ""), short)
+		out, err := f.call(t, "pull_image", args{"id": "0", "body": args{"imageName": "alpine"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res := decode(t, out); res.Status != "running" || res.Note != runningNote {
+			t.Errorf("result = %+v", res)
+		}
+	})
+	t.Run("busy", func(t *testing.T) {
+		t.Parallel()
+		f := newCatalogFake(t, policy.ReadWrite, nil, func(o *Options) { short(o); o.MaxInflight = 1 })
+		f.client.sem <- struct{}{} // the only slot is taken
+		if msg := refused(t, f, "restart_container", container); msg != "Arcane busy: timeout" {
+			t.Errorf("message = %q", msg)
+		}
+	})
+	t.Run("canceled by the caller", func(t *testing.T) {
+		t.Parallel()
+		release := make(chan struct{})
+		defer close(release)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f := newCatalogFake(t, policy.ReadWrite, func(http.ResponseWriter, *http.Request) {
+			cancel()
+			<-release
+		}, nil)
+		tool, _ := f.tbl.Lookup("restart_container")
+		if _, err := f.client.Call(ctx, tool, container); err == nil || err.Error() != "Arcane unreachable: call canceled" {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("connection failed", func(t *testing.T) {
+		t.Parallel()
+		f := newCatalogFake(t, policy.ReadWrite, nil, func(o *Options) { o.BaseURL = "http://127.0.0.1:1" })
+		if msg := refused(t, f, "restart_container", container); msg != "Arcane unreachable: connection failed" {
+			t.Errorf("message = %q", msg)
 		}
 	})
 }

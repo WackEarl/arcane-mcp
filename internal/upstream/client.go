@@ -42,6 +42,8 @@ const (
 	maxErrorMessage = 500
 
 	scopedKeyHint = "the Arcane API key lacks permission for this operation (scoped key)"
+
+	mayBeRunningHint = "the operation may still be running in Arcane; check its state before retrying"
 )
 
 // CallError is the failure of a tool call. Its message is meant for the MCP
@@ -231,7 +233,7 @@ func (c *Client) send(ctx context.Context, r request) (string, error) {
 		if r.stream && sent.Load() && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return stillRunning(streamResult{})
 		}
-		return "", callErr("Arcane unreachable: %s", ctxReasonOr(ctx, "connection failed"))
+		return "", unreachable(ctx, r.class != policy.ClassRead && sent.Load(), "connection failed")
 	}
 	defer resp.Body.Close()
 
@@ -241,7 +243,7 @@ func (c *Client) send(ctx context.Context, r request) (string, error) {
 	if r.stream && mediaType(resp) == jsonStream {
 		return c.readStream(ctx, resp.Body)
 	}
-	return c.success(ctx, resp)
+	return c.success(ctx, r.class, resp)
 }
 
 func ctxReason(ctx context.Context) string {
@@ -258,6 +260,17 @@ func ctxReasonOr(ctx context.Context, fallback string) string {
 	return fallback
 }
 
+// unreachable is the error of a call that got no complete answer. changes
+// says that Arcane received a writing or deleting call: when it runs out of
+// time, the message warns that the operation may go on there.
+func unreachable(ctx context.Context, changes bool, fallback string) error {
+	reason := ctxReasonOr(ctx, fallback)
+	if changes && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		reason += "; " + mayBeRunningHint
+	}
+	return callErr("Arcane unreachable: %s", reason)
+}
+
 func mediaType(resp *http.Response) string {
 	mt, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil {
@@ -266,16 +279,20 @@ func mediaType(resp *http.Response) string {
 	return mt
 }
 
-func (c *Client) success(ctx context.Context, resp *http.Response) (string, error) {
+func isJSONType(mt string) bool {
+	return mt == "application/json" || strings.HasSuffix(mt, "+json")
+}
+
+func (c *Client) success(ctx context.Context, class policy.Class, resp *http.Response) (string, error) {
 	if resp.StatusCode == http.StatusNoContent {
 		return "ok", nil
 	}
 	mt := mediaType(resp)
 	switch {
-	case mt == "" || mt == "application/json" || strings.HasSuffix(mt, "+json"):
+	case mt == "" || isJSONType(mt):
 		data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxJSON+1))
 		if err != nil {
-			return "", callErr("Arcane unreachable: %s", ctxReasonOr(ctx, "the response was cut off"))
+			return "", unreachable(ctx, class != policy.ClassRead, "the response was cut off")
 		}
 		if int64(len(data)) > c.maxJSON {
 			return "", callErr("response too large, narrow the request (limit/start/filters)")
@@ -287,7 +304,7 @@ func (c *Client) success(ctx context.Context, resp *http.Response) (string, erro
 	case strings.HasPrefix(mt, "text/") || isTextDownload(resp, mt):
 		tail, total, err := readTail(resp.Body, c.maxText)
 		if err != nil {
-			return "", callErr("Arcane unreachable: %s", ctxReasonOr(ctx, "the response was cut off"))
+			return "", unreachable(ctx, class != policy.ClassRead, "the response was cut off")
 		}
 		text := c.red.Text(string(tail))
 		if total > int64(len(tail)) {
@@ -337,10 +354,18 @@ func (c *Client) shorten(msg string) string {
 	return msg
 }
 
-// statusError turns a non-2xx response into a call error.
+// statusError turns a non-2xx response into a call error. Of a JSON body that
+// was cut off only the status is passed on: it cannot be parsed, and as plain
+// text the redaction would miss what it finds by the names of the fields.
 func (c *Client) statusError(resp *http.Response) error {
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
-	msg := c.shorten(errorMessage(data))
+	// One byte more than allowed tells a cut body from one that just fits.
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
+	cut := err != nil || len(data) > maxErrorBody
+	data = data[:min(len(data), maxErrorBody)]
+	var msg string
+	if !cut || !looksLikeJSON(resp, data) {
+		msg = c.shorten(errorMessage(data))
+	}
 	text := fmt.Sprintf("Arcane HTTP %d", resp.StatusCode)
 	if msg != "" {
 		text += ": " + msg
@@ -349,6 +374,16 @@ func (c *Client) statusError(resp *http.Response) error {
 		text += "; " + scopedKeyHint
 	}
 	return &CallError{Msg: text}
+}
+
+// looksLikeJSON reports whether a body is JSON by its media type or by its
+// first character.
+func looksLikeJSON(resp *http.Response, data []byte) bool {
+	if isJSONType(mediaType(resp)) {
+		return true
+	}
+	data = bytes.TrimSpace(data)
+	return len(data) > 0 && (data[0] == '{' || data[0] == '[')
 }
 
 // errorMessage extracts the message of an error body: the first of the

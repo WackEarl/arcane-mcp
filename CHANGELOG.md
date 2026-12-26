@@ -19,11 +19,15 @@ All notable changes to this project are documented here. The format follows [Kee
 - Redaction also masks more secret names, URL passwords and flag values.
 - The tag `Groups` is denied by default.
 - `SPEC.md` is written in English.
+- The answer of a streaming tool says in `note` when a line longer than 1 MiB was dropped.
+- When a write or delete tool without a stream runs out of time, the error says that the operation may still be running in Arcane.
 
 ### Security
 
 - `deploy_project` and `redeploy_project` refuse the field `build`.
 - `update_project` refuses `removeOverride` and an empty `overrideContent`, which would delete the override file without the delete mode.
+- The text of a JSON error body that was cut off is no longer passed on, because its fields could not be redacted; only the HTTP status is.
+- Write and delete tools refuse path values that name another fixed route of Arcane, such as a `containerId` of `compose`.
 - The README warns about the compose tools, which are effectively root, and about the tools that make Arcane contact other hosts.
 - `golang.org/x/sys` is updated to v0.44.0 (GO-2026-5024, Windows only, not called by this code).
 
