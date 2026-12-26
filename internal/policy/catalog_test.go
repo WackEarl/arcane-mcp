@@ -41,3 +41,39 @@ func TestCatalogOperationsPassDefaultDenials(t *testing.T) {
 		}
 	}
 }
+
+// The hard exclusions and the default denials hold for catalog tools too, and
+// neither allow nor unsafe_allow lifts them there.
+func TestDecideCatalogDenials(t *testing.T) {
+	t.Parallel()
+
+	candidate := func(tag, path string, types ...string) policy.Candidate {
+		return policy.Candidate{Tags: []string{tag}, Tool: "some_tool", Path: path, Method: "POST", ResponseTypes: types}
+	}
+	tests := []struct {
+		name   string
+		c      policy.Candidate
+		reason string // "" if allowed
+	}{
+		{"tag", candidate("Users", "/agents/{id}/things"), "default denial of tag Users"},
+		{"segment secrets", candidate("Containers", "/agents/{id}/secrets"), "default denial of path segment secrets"},
+		{"segment exec", candidate("Containers", "/agents/{id}/exec"), "streaming, WebSocket and shell endpoints are never tools"},
+		{"event stream", candidate("Containers", "/agents/{id}/things", policy.EventStream), "server-sent events are never tools"},
+		{"allowed", candidate("Containers", "/agents/{id}/things", "application/json"), ""},
+	}
+	for name, file := range map[string]policy.File{
+		"default policy": {},
+		"widest policy":  {Allow: []string{"tag:*"}, UnsafeAllow: []string{"tool:*"}},
+	} {
+		p, err := policy.New(policy.ReadWriteDelete, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tt := range tests {
+			want := policy.Decision{Allowed: tt.reason == "", Reason: tt.reason}
+			if got := p.DecideCatalog(tt.c); got != want {
+				t.Errorf("%s, %s: DecideCatalog(%+v) = %+v, want %+v", name, tt.name, tt.c, got, want)
+			}
+		}
+	}
+}

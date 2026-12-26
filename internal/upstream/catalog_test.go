@@ -373,6 +373,10 @@ func TestStreamTools(t *testing.T) {
 		return newCatalogFake(t, policy.ReadWrite, h, mod).call(t, "pull_image", pull)
 	}
 
+	// One line above the limit, in an answer that may be larger than it.
+	giant := `{"status":"` + strings.Repeat("x", maxStreamLine) + `"}`
+	wide := func(o *Options) { o.MaxTextBytes = 4 << 20 }
+
 	t.Run("done", func(t *testing.T) {
 		t.Parallel()
 		out, err := run(t, stream(activity, `{"status":"Downloading"}`, `{"done":true}`), nil)
@@ -410,7 +414,7 @@ func TestStreamTools(t *testing.T) {
 		out, err := run(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", jsonStream)
 			fmt.Fprintln(w, activity)
-			fmt.Fprint(w, `{"status":"PASSWORD=half`)
+			fmt.Fprint(w, `{"token":"half-secret`)
 			_ = http.NewResponseController(w).Flush()
 			<-release
 		}, func(o *Options) { o.WriteTimeout = 300 * time.Millisecond })
@@ -421,7 +425,7 @@ func TestStreamTools(t *testing.T) {
 		if res.Status != "running" || res.ActivityID != "a-1" || res.Error != "" || !strings.Contains(res.Note, "get_activity") {
 			t.Errorf("result = %+v", res)
 		}
-		if strings.Contains(out, "half") {
+		if strings.Contains(out, "half-secret") {
 			t.Errorf("a cut line is in the answer: %s", out)
 		}
 	})
@@ -463,6 +467,20 @@ func TestStreamTools(t *testing.T) {
 			t.Errorf("tail (%d bytes) = %q", len(res.OutputTail), res.OutputTail)
 		}
 	})
+	t.Run("line-too-long", func(t *testing.T) {
+		t.Parallel()
+		out, err := run(t, stream(activity, giant, `{"done":true}`), wide)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := decode(t, out)
+		if res.Status != "done" || !strings.Contains(res.OutputTail, "[line too long]") {
+			t.Errorf("status = %q, tail of %d bytes", res.Status, len(res.OutputTail))
+		}
+		if strings.Contains(out, "xxxx") {
+			t.Error("the long line is in the answer")
+		}
+	})
 	t.Run("no-binary-error", func(t *testing.T) {
 		t.Parallel()
 		for _, name := range []string{"pull_image", "deploy_project", "redeploy_project", "pull_project_images"} {
@@ -476,6 +494,21 @@ func TestStreamTools(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A catalog tool has the write timeout, not the limit of the read tools.
+func TestWriteToolUsesWriteTimeout(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	defer close(release) // before the fake server closes
+	f := newCatalogFake(t, policy.ReadWrite, func(http.ResponseWriter, *http.Request) { <-release },
+		func(o *Options) { o.CallTimeout, o.WriteTimeout = 5*time.Second, 300*time.Millisecond })
+	start := time.Now()
+	_, err := f.call(t, "restart_container", args{"id": "0", "containerId": "c1"})
+	if took := time.Since(start); err == nil || took >= 2*time.Second {
+		t.Errorf("restart_container: err = %v after %s, want a timeout after 300ms", err, took)
+	}
 }
 
 func TestCreateProjectMultipart(t *testing.T) {

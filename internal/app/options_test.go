@@ -5,18 +5,22 @@ import (
 	"time"
 
 	"github.com/WackEarl/arcane-mcp/internal/config"
+	"github.com/WackEarl/arcane-mcp/internal/policy"
 )
 
-// The write timeout has to reach both sides: the Arcane client limits the
-// call with it, and the MCP server derives the timeout of its answers from it.
-func TestOptionsCarryTheTimeouts(t *testing.T) {
+// The mode and the write timeout have to reach both sides: the Arcane client
+// checks the mode again and limits the call, and the MCP server reports the
+// mode and derives the timeout of its answers from the limit.
+func TestOptionsCarryModeAndTimeouts(t *testing.T) {
 	t.Parallel()
 
-	cfg := &config.Config{CallTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second}
-	if o := upstreamOptions(cfg, "/api", "test", nil); o.CallTimeout != cfg.CallTimeout || o.WriteTimeout != cfg.WriteTimeout {
-		t.Errorf("client: call %s, write %s", o.CallTimeout, o.WriteTimeout)
-	}
-	if o := serverOptions(cfg, "test"); o.CallTimeout != cfg.CallTimeout || o.WriteCallTimeout != cfg.WriteTimeout {
-		t.Errorf("server: call %s, write %s", o.CallTimeout, o.WriteCallTimeout)
+	for _, mode := range []policy.Mode{policy.ReadOnly, policy.ReadWrite, policy.ReadWriteDelete} {
+		cfg := &config.Config{Mode: mode, CallTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second}
+		if o := upstreamOptions(cfg, "/api", "test", nil); o.Mode != mode || o.CallTimeout != cfg.CallTimeout || o.WriteTimeout != cfg.WriteTimeout {
+			t.Errorf("upstreamOptions(%s): mode %s, call %s, write %s", mode, o.Mode, o.CallTimeout, o.WriteTimeout)
+		}
+		if o := serverOptions(cfg, "test"); o.Mode != mode || o.CallTimeout != cfg.CallTimeout || o.WriteCallTimeout != cfg.WriteTimeout {
+			t.Errorf("serverOptions(%s): mode %s, call %s, write %s", mode, o.Mode, o.CallTimeout, o.WriteCallTimeout)
+		}
 	}
 }
