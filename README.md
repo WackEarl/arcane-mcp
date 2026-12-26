@@ -70,8 +70,12 @@ The write and delete tools are a fixed list, not the rest of the API: there is n
 
 **The compose tools `create_project`, `update_project`, `deploy_project` and `redeploy_project` are effectively root on the Docker host:** whoever calls them in `read-write` or `read-write-delete` can run arbitrary compose content, including privileged containers and bind mounts. Lock them behind an approval, or remove them with a `deny` rule.
 
-- A tool that acts longer than 30 seconds (pull, deploy) has `ARCANE_MCP_WRITE_TIMEOUT`. The streaming tools answer `"status":"running"` with an `activityId` when the time is up; the operation goes on in Arcane and is followed with `get_activity`. Make sure the time limit of your MCP client is longer than the write timeout.
+- `ARCANE_MCP_WRITE_TIMEOUT` is the time limit of every write and delete tool. The streaming tools (pull, deploy) answer `"status":"running"` with an `activityId` when the time is up; the operation goes on in Arcane and is followed with `get_activity`. The other write and delete tools answer with an error that says the operation may still be running: check its state before you retry. Make sure the time limit of your MCP client is longer than the write timeout.
 - `recreateVolumes`, `removeOrphans`, `build` and registry credentials cannot be passed to the tools; pulls use the registries stored in Arcane.
+- Arcane may still build an image during a deploy when the stored compose file has a `build:` section, although a call cannot request a build.
+- The deploy of a project that is managed from Git always removes orphan containers, although `removeOrphans` cannot be passed.
+- If `pruneAfterUpdating` is on in Arcane (it is off by default) and the key has `images:delete`, write tools that update containers or projects can delete old images.
+- `sync_environment` deletes registries on the agent that the manager does not know. It has not been tested against a real remote environment.
 - `update_project` cannot delete the override file: `removeOverride` and an empty `overrideContent` are refused.
 - The value of every `envContent` key in an answer is replaced by `***`.
 
