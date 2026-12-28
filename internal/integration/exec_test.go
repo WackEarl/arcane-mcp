@@ -34,7 +34,9 @@ func TestIntegrationLogsTailAndExec(t *testing.T) {
 
 	for image, id := range map[string]string{"alpine": alpine, "debian": debian} {
 		t.Run(image, func(t *testing.T) {
-			if out := ok(t, s, "container_logs_tail", env0("containerId", id, "lines", 1)); out != "  second\n" {
+			// Arcane puts a timestamp and a blank in front of every line.
+			out := ok(t, s, "container_logs_tail", env0("containerId", id, "lines", 1))
+			if !strings.HasSuffix(out, "Z   second\n") || strings.Count(out, "\n") != 1 {
 				t.Errorf("last line = %q", out)
 			}
 			for command, want := range map[string]struct {
