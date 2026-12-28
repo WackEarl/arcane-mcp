@@ -51,6 +51,9 @@ func (m Mode) Allows(c Class) bool {
 	return false
 }
 
+// ErrExecMode means container_exec was switched on below read-write-delete.
+var ErrExecMode = errors.New("container_exec needs the mode read-write-delete")
+
 // ErrInvalidMode marks an unknown mode.
 var ErrInvalidMode = errors.New("policy: invalid mode")
 
@@ -133,6 +136,7 @@ type Policy struct {
 	deny        []Rule
 	unsafeAllow []Rule
 	redact      []*regexp.Regexp
+	exec        bool
 }
 
 // New builds a policy from a mode and a (possibly zero) File.
@@ -163,6 +167,21 @@ func New(mode Mode, f File) (*Policy, error) {
 
 // Default returns the built-in policy for a mode.
 func Default(mode Mode) (*Policy, error) { return New(mode, File{}) }
+
+// WithExec returns a copy of the policy that offers container_exec, or
+// ErrExecMode if the mode is not read-write-delete. This switch is the only
+// way to that tool: no rule of the policy file can add it.
+func (p *Policy) WithExec() (*Policy, error) {
+	if p.mode != ReadWriteDelete {
+		return nil, fmt.Errorf("policy: %w, not %s", ErrExecMode, p.mode)
+	}
+	out := *p
+	out.exec = true
+	return &out, nil
+}
+
+// Exec reports whether the policy offers container_exec.
+func (p *Policy) Exec() bool { return p.exec }
 
 // ParseFile reads a JSON policy file strictly.
 func ParseFile(r io.Reader) (File, error) {
@@ -247,6 +266,9 @@ func (p *Policy) DecideCatalog(c Candidate) Decision {
 	}
 	return Decision{Allowed: true}
 }
+
+// Denies reports whether a deny rule matches c.
+func (p *Policy) Denies(c Candidate) bool { return anyMatches(p.deny, c) }
 
 // allowed applies the allowlist. An operation released by unsafe_allow counts
 // as allowed: otherwise unsafe_allow could never lift anything.

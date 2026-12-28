@@ -18,6 +18,7 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	specFile := fs.String("spec-file", "", "OpenAPI document (JSON or .gz)")
 	mode := fs.String("mode", string(policy.ReadOnly), "read-only, read-write or read-write-delete")
+	exec := fs.Bool("exec", false, "offer container_exec (needs --mode read-write-delete)")
 	policyFile := fs.String("policy-file", "", "JSON policy file")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -43,6 +44,12 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitUsage
+	}
+	if *exec {
+		if pol, err = pol.WithExec(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return exitUsage
+		}
 	}
 	doc, err := openapi.LoadFile(*specFile)
 	if err != nil {

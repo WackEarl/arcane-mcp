@@ -33,6 +33,8 @@ var (
 	// ErrMode: a delete tool below read-write-delete, or a writing request
 	// that no catalog tool stands for.
 	ErrMode = errors.New("the mode does not allow this operation")
+	// ErrExec: container_exec without its switch or below read-write-delete.
+	ErrExec = errors.New("container_exec is switched off")
 )
 
 const (
@@ -63,6 +65,8 @@ type Options struct {
 	// APIKey is sent as X-API-Key. It is never logged or returned.
 	APIKey string
 	Mode   policy.Mode
+	// Exec permits container_exec in the mode read-write-delete.
+	Exec bool
 	// CAPEM adds CA certificates for an https manager.
 	CAPEM []byte
 
@@ -92,6 +96,7 @@ type Client struct {
 	prefix  string
 	apiKey  string
 	mode    policy.Mode
+	exec    bool
 	http    *http.Client
 	agent   string
 	sem     chan struct{}
@@ -122,6 +127,7 @@ func New(o Options) (*Client, error) {
 		prefix:  strings.TrimRight(o.Prefix, "/"),
 		apiKey:  o.APIKey,
 		mode:    o.Mode,
+		exec:    o.Exec,
 		http:    hc,
 		agent:   "arcane-mcp/" + o.Version,
 		sem:     make(chan struct{}, inflight),
@@ -137,10 +143,21 @@ func New(o Options) (*Client, error) {
 // text. Every error is a *ArgError or a *CallError whose message can be shown
 // to the MCP client.
 func (c *Client) Call(ctx context.Context, tool tools.Tool, args map[string]any) (string, error) {
+	if tool.Exec || tool.Name == tools.ExecName {
+		return c.execute(ctx, args)
+	}
+	lines := 0
+	if tool.Tail {
+		var err error
+		if args, lines, err = takeLines(args); err != nil {
+			return "", err
+		}
+	}
 	req, err := buildRequest(tool, args)
 	if err != nil {
 		return "", err
 	}
+	req.lines = lines
 	return c.send(ctx, req)
 }
 
@@ -192,12 +209,11 @@ func (c *Client) send(ctx context.Context, r request) (string, error) {
 	// The time spent waiting for a slot counts against the call's limit.
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	select {
-	case c.sem <- struct{}{}:
-		defer func() { <-c.sem }()
-	case <-ctx.Done():
-		return "", callErr("Arcane busy: %s", ctxReason(ctx))
+	release, err := c.acquire(ctx)
+	if err != nil {
+		return "", err
 	}
+	defer release()
 
 	raw := c.base + c.prefix + r.path
 	if len(r.query) > 0 {
@@ -238,12 +254,23 @@ func (c *Client) send(ctx context.Context, r request) (string, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return "", c.statusError(resp)
+		return "", c.statusError(resp, maxErrorBody)
 	}
 	if r.stream && mediaType(resp) == jsonStream {
 		return c.readStream(ctx, resp.Body)
 	}
-	return c.success(ctx, r.class, resp)
+	return c.success(ctx, r, resp)
+}
+
+// acquire waits for one of the slots of MaxInflight and returns the function
+// that frees it.
+func (c *Client) acquire(ctx context.Context) (func(), error) {
+	select {
+	case c.sem <- struct{}{}:
+		return func() { <-c.sem }, nil
+	case <-ctx.Done():
+		return nil, callErr("Arcane busy: %s", ctxReason(ctx))
+	}
 }
 
 func ctxReason(ctx context.Context) string {
@@ -283,7 +310,7 @@ func isJSONType(mt string) bool {
 	return mt == "application/json" || strings.HasSuffix(mt, "+json")
 }
 
-func (c *Client) success(ctx context.Context, class policy.Class, resp *http.Response) (string, error) {
+func (c *Client) success(ctx context.Context, r request, resp *http.Response) (string, error) {
 	if resp.StatusCode == http.StatusNoContent {
 		return "ok", nil
 	}
@@ -292,7 +319,7 @@ func (c *Client) success(ctx context.Context, class policy.Class, resp *http.Res
 	case mt == "" || isJSONType(mt):
 		data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxJSON+1))
 		if err != nil {
-			return "", unreachable(ctx, class != policy.ClassRead, "the response was cut off")
+			return "", unreachable(ctx, r.class != policy.ClassRead, "the response was cut off")
 		}
 		if int64(len(data)) > c.maxJSON {
 			return "", callErr("response too large, narrow the request (limit/start/filters)")
@@ -302,9 +329,16 @@ func (c *Client) success(ctx context.Context, class policy.Class, resp *http.Res
 		}
 		return string(c.red.JSON(data)), nil
 	case strings.HasPrefix(mt, "text/") || isTextDownload(resp, mt):
+		if r.lines > 0 {
+			text, err := c.tailLines(resp.Body, r.lines, c.maxText)
+			if err != nil {
+				return "", unreachable(ctx, false, "the response was cut off")
+			}
+			return text, nil
+		}
 		tail, total, err := readTail(resp.Body, c.maxText)
 		if err != nil {
-			return "", unreachable(ctx, class != policy.ClassRead, "the response was cut off")
+			return "", unreachable(ctx, r.class != policy.ClassRead, "the response was cut off")
 		}
 		text := c.red.Text(string(tail))
 		if total > int64(len(tail)) {
@@ -356,12 +390,13 @@ func (c *Client) shorten(msg string) string {
 
 // statusError turns a non-2xx response into a call error. Of a JSON body that
 // was cut off only the status is passed on: it cannot be parsed, and as plain
-// text the redaction would miss what it finds by the names of the fields.
-func (c *Client) statusError(resp *http.Response) error {
+// text the redaction would miss what it finds by the names of the fields. At
+// most limit bytes of the body are read.
+func (c *Client) statusError(resp *http.Response, limit int) error {
 	// One byte more than allowed tells a cut body from one that just fits.
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
-	cut := err != nil || len(data) > maxErrorBody
-	data = data[:min(len(data), maxErrorBody)]
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	cut := err != nil || len(data) > limit
+	data = data[:min(len(data), limit)]
 	var msg string
 	if !cut || !looksLikeJSON(resp, data) {
 		msg = c.shorten(errorMessage(data))

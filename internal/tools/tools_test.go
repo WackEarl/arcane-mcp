@@ -277,12 +277,18 @@ func TestGolden(t *testing.T) {
 	for _, tt := range []struct {
 		file string
 		mode policy.Mode
+		exec bool
 	}{
-		{"tools-readonly.golden", policy.ReadOnly},
-		{"tools-readwrite.golden", policy.ReadWrite},
-		{"tools-read-write-delete.golden", policy.ReadWriteDelete},
+		{"tools-readonly.golden", policy.ReadOnly, false},
+		{"tools-readwrite.golden", policy.ReadWrite, false},
+		{"tools-read-write-delete.golden", policy.ReadWriteDelete, false},
+		{"tools-read-write-delete-exec.golden", policy.ReadWriteDelete, true},
 	} {
-		got := Golden(build(t, doc, tt.mode, policy.File{}))
+		tbl := build(t, doc, tt.mode, policy.File{})
+		if tt.exec {
+			tbl = buildExec(t, doc, policy.File{})
+		}
+		got := Golden(tbl)
 		path := filepath.Join("..", "..", "testdata", tt.file)
 		if *update {
 			if err := os.WriteFile(path, []byte(got), 0o600); err != nil {

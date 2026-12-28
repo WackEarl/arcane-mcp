@@ -65,6 +65,8 @@ type request struct {
 	// class of the tool, checked against the mode before anything is sent.
 	class  policy.Class
 	stream bool
+	// lines cuts a text answer to its last lines; zero means all of it.
+	lines int
 }
 
 // buildRequest checks args against the tool and fills the request.

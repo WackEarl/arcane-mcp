@@ -53,9 +53,9 @@ func TestToolsPerMode(t *testing.T) {
 		count   int
 		writing []string
 	}{
-		{policy.ReadOnly, 69, nil},
-		{policy.ReadWrite, 86, sortedNames(wantWriteNames)},
-		{policy.ReadWriteDelete, 96, sortedNames(wantWriteNames, wantDeleteNames)},
+		{policy.ReadOnly, 70, nil},
+		{policy.ReadWrite, 87, sortedNames(wantWriteNames)},
+		{policy.ReadWriteDelete, 97, sortedNames(wantWriteNames, wantDeleteNames)},
 	} {
 		tbl := build(t, doc, tt.mode, policy.File{})
 		if tbl.Len() != tt.count {
@@ -99,7 +99,7 @@ func TestDenyRemovesCatalogTool(t *testing.T) {
 	t.Parallel()
 
 	tbl := build(t, loadFixture(t), policy.ReadWriteDelete, policy.File{Deny: []string{"tool:delete_volume"}})
-	if _, ok := tbl.Lookup("delete_volume"); ok || tbl.Len() != 95 {
+	if _, ok := tbl.Lookup("delete_volume"); ok || tbl.Len() != 96 {
 		t.Errorf("delete_volume present: %v, %d tools", ok, tbl.Len())
 	}
 	// allow rules are for read tools and leave the catalog alone.

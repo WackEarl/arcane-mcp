@@ -16,7 +16,7 @@ This file records what was decided on purpose. The source of truth for names and
 Order: mode, hard exclusions, default denials, allow list, deny list (deny wins). `unsafe_allow` only lifts default denials and then also counts as allow.
 
 - **Modes:** `read-only` (default), `read-write`, `read-write-delete`. In every mode the policy lets only `GET` operations become tools; writing and deleting tools come from the catalog below. **Read-only** has no others. Deviation from the wording of the ticket: `HEAD` is left out, so that criterion 02 (no non-GET) comes to 0; HEAD operations have no body.
-- **Hard exclusions:** operations with `text/event-stream`; path segments `ws`, `websocket`, `stream`, `attach`, `exec`, `shell`, `terminal`, `console`.
+- **Hard exclusions:** operations with `text/event-stream`; path segments `ws`, `websocket`, `stream`, `attach`, `exec`, `shell`, `terminal`, `console`. They hold for every operation of the spec. `container_exec` is the one exception: it is not in the spec, has a constant path and needs its own switch (see below).
 - **Allowed tags:** Containers, Projects, Images, Volumes, Networks, Environments, Events, System, Image Updates, Vulnerabilities, Activities, Health, Version.
 - **Default denials (tags):** Users, Roles, API Keys, Auth, OIDC, Passkeys, MFA, Settings, System Backups, S3 Destinations, Federated Credentials, Variables, Container Registries, Notifications, Webhooks, Customize, Mobile Push, Uploads, Builds, Project Workspace, Volume Workspace, Volume Backup, Application Images, Swarm, GitOps Syncs, Templates, Diagnostics, JobSchedules, Groups (RBAC groups, with write access to membership and roles). **In addition**, after checking the real spec: Project Backup, Build Workspace, Enrollment, Git Repositories.
 - The tag `Playwright` is denied as a precaution; it is not present in v3.4.2.
@@ -29,6 +29,7 @@ Rule syntax: `tag:<glob>`, `tool:<glob>`, `path:<glob>`, `method:<METHOD>`, comb
 
 - Paths go through `/agents/{id}/...` (not `/environments/...`); the local environment has the ID `0`.
 - **Log download:** operation `download-container-logs`, tool `download_container_logs`, `GET /agents/{id}/containers/{containerId}/logs/download`. Answer: `application/octet-stream` with a `Content-Disposition` file name `*.log` (plain text, the Docker stream is already demultiplexed). **Deviation:** `octet-stream` otherwise counts as binary; with the file extension `.log` or `.txt`, arcane-mcp treats it as text (output: the last `ARCANE_MCP_MAX_TEXT_BYTES`, preceded by `[truncated: showing last N of M bytes]`).
+- **Terminal:** Arcane runs commands only through the WebSocket `GET /agents/{id}/ws/containers/{containerId}/terminal` (`backend/api/ws/exec.go`), which the spec does not list. It starts one shell on a terminal, takes no command and reports no exit code. Without `containers:exec` the handshake gets 403.
 - `wait_for_environment_changes` is a long poll: it runs up to `ARCANE_MCP_CALL_TIMEOUT` and then ends with an error. This is intended.
 - Access: personal API keys inherit all rights of their owner. Hence the requirement of a scoped key (README).
 - Static admin key for tests: `ARCANE_ADMIN_STATIC_API_KEY` (prefix `arc_`; `backend/internal/config/config.go`), together with `ARCANE_ENCRYPTION_KEY` (at least 32 characters).
@@ -91,6 +92,25 @@ Behaviour of the catalog tools:
 - **Annotations:** W `readOnlyHint=false`, `destructiveHint=false`; D `readOnlyHint=false`, `destructiveHint=true`.
 - **Redaction:** answers and errors of every tool are redacted; the value of the JSON key `envContent` is replaced as a whole.
 
+## Last lines of a log
+
+`container_logs_tail` (read tool, every mode) calls `download-container-logs` and cuts the answer to the last `lines` lines (1 to 5000, default 200) in arcane-mcp.
+
+- It exists when the policy offers `download_container_logs` and no `deny` rule matches `container_logs_tail`. An update therefore never opens a log that was locked.
+- Arcane also has a log WebSocket with a `tail` parameter. It is not used: it drops a client that is too slow in the same way as it ends, reports errors as log lines, and its JSON format removes indentation. The price is that Arcane transfers the whole log.
+- Memory stays bounded by `ARCANE_MCP_MAX_TEXT_BYTES`. If that limit leaves fewer lines than asked for, a first line that is cut is left out and `[truncated: showing last N of M bytes]` stands in front. A line break at the end does not count as a line.
+
+## Commands in a container
+
+`container_exec` is the only tool that is not an operation of the spec.
+
+- **Switch:** `ARCANE_MCP_EXEC=true`, only with `read-write-delete` (otherwise exit 2). `deny` rules can remove the tool, `allow` and `unsafe_allow` cannot add it. The client checks the switch and the mode again before it connects, whatever the tool table says. Annotations: `readOnlyHint=false`, `destructiveHint=true`, `idempotentHint=false`. The name does not begin with `delete_`, so an MCPortal lock needs an entry of its own.
+- **Request:** the same HTTP client as every other call (CA, no redirects), `X-API-Key`, no `Origin`, fixed query `cols=200&rows=50`. `shell` and `user` are not arguments: it is always `/bin/sh` as the user of the container. One call takes one slot of `ARCANE_MCP_MAX_INFLIGHT`; `ARCANE_MCP_WRITE_TIMEOUT` covers the wait, the handshake and the command.
+- **Input:** the command goes into a shell variable as octal escapes, in lines below 1024 bytes, because a terminal drops what a line has beyond 4096. None of its characters reaches the line editing of the shell. It runs in a subshell with `</dev/null`, between two markers with 32 random hex digits. The input holds the markers in two parts, so the echo of the terminal never holds a whole one.
+- **Output:** what stands between the markers; the exit code follows the second one. `\r\n` becomes `\n`, CSI and OSC sequences are removed, the text is redacted before it is put into JSON. The end of the output is kept, at most `ARCANE_MCP_MAX_TEXT_BYTES`, without a first line that is cut.
+- **Answers:** `done` with `exitCode`, whatever its value; `running` when the time limit ends first. Errors: a refused handshake (HTTP status), a shell that did not start (with the text of Arcane, without the echo of the input), and a connection that ended before the command (exit code unknown, with the end of the output). When arcane-mcp closes the connection, Arcane sends Ctrl-C, Ctrl-D and `exit` to the shell; that this ends the command is not guaranteed.
+- **Dependency:** `github.com/coder/websocket` v1.8.17, the version Arcane uses, without further dependencies.
+
 ## Further decisions
 
 - Transport: streamable HTTP, stateless, JSON answers (`Stateless`, `JSONResponse`), as MCPortal expects it as an HTTP client. SDK: `github.com/modelcontextprotocol/go-sdk` v1.9.1.
@@ -105,5 +125,6 @@ Behaviour of the catalog tools:
 ## Deliberate limits of v1
 
 - No tools with a multipart or binary request body and no streams, with these exceptions from the catalog: `create_project` (multipart), and the streaming tools `pull_image`, `deploy_project`, `redeploy_project`, `pull_project_images`.
+- `container_exec` is the only WebSocket tool. No interactive session, no `attach`, no choice of shell or user, no file transfer, no following of logs.
 - The spec is read only at start-up.
 - No multiple keys or rights per token.
