@@ -61,7 +61,8 @@ type Tool struct {
 	// of the spec.
 	Exec bool
 
-	// The fields below are set for catalog tools only; see catalog.Entry.
+	// The fields below are set for catalog tools only, except the class of
+	// container_exec; see catalog.Entry.
 	Class     policy.Class
 	Action    string
 	Forbidden []string

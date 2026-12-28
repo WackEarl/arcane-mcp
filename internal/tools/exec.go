@@ -18,16 +18,21 @@ const (
 	MaxCommandBytes = 8192
 )
 
-// execTool returns container_exec if the policy has it switched on and no deny
-// rule matches.
-func execTool(pol *policy.Policy) (Tool, bool) {
-	op := openapi.Operation{
+// ExecOperation is the operation behind container_exec.
+func ExecOperation() openapi.Operation {
+	return openapi.Operation{
 		Method: http.MethodGet, Path: ExecPath, Tags: []string{"Containers"},
 		Parameters: []openapi.Parameter{
 			{Name: "id", In: "path", Required: true, Schema: map[string]any{"type": "string", "description": "Environment ID"}},
 			{Name: "containerId", In: "path", Required: true, Schema: map[string]any{"type": "string", "description": "Container ID"}},
 		},
 	}
+}
+
+// execTool returns container_exec if the policy has it switched on and no deny
+// rule matches.
+func execTool(pol *policy.Policy) (Tool, bool) {
+	op := ExecOperation()
 	if !pol.Exec() || pol.Denies(policy.Candidate{Tags: op.Tags, Tool: ExecName, Path: op.Path, Method: op.Method}) {
 		return Tool{}, false
 	}

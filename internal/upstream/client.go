@@ -209,12 +209,11 @@ func (c *Client) send(ctx context.Context, r request) (string, error) {
 	// The time spent waiting for a slot counts against the call's limit.
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	select {
-	case c.sem <- struct{}{}:
-		defer func() { <-c.sem }()
-	case <-ctx.Done():
-		return "", callErr("Arcane busy: %s", ctxReason(ctx))
+	release, err := c.acquire(ctx)
+	if err != nil {
+		return "", err
 	}
+	defer release()
 
 	raw := c.base + c.prefix + r.path
 	if len(r.query) > 0 {
@@ -255,12 +254,23 @@ func (c *Client) send(ctx context.Context, r request) (string, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return "", c.statusError(resp)
+		return "", c.statusError(resp, maxErrorBody)
 	}
 	if r.stream && mediaType(resp) == jsonStream {
 		return c.readStream(ctx, resp.Body)
 	}
 	return c.success(ctx, r, resp)
+}
+
+// acquire waits for one of the slots of MaxInflight and returns the function
+// that frees it.
+func (c *Client) acquire(ctx context.Context) (func(), error) {
+	select {
+	case c.sem <- struct{}{}:
+		return func() { <-c.sem }, nil
+	case <-ctx.Done():
+		return nil, callErr("Arcane busy: %s", ctxReason(ctx))
+	}
 }
 
 func ctxReason(ctx context.Context) string {
@@ -380,12 +390,13 @@ func (c *Client) shorten(msg string) string {
 
 // statusError turns a non-2xx response into a call error. Of a JSON body that
 // was cut off only the status is passed on: it cannot be parsed, and as plain
-// text the redaction would miss what it finds by the names of the fields.
-func (c *Client) statusError(resp *http.Response) error {
+// text the redaction would miss what it finds by the names of the fields. At
+// most limit bytes of the body are read.
+func (c *Client) statusError(resp *http.Response, limit int) error {
 	// One byte more than allowed tells a cut body from one that just fits.
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
-	cut := err != nil || len(data) > maxErrorBody
-	data = data[:min(len(data), maxErrorBody)]
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	cut := err != nil || len(data) > limit
+	data = data[:min(len(data), limit)]
 	var msg string
 	if !cut || !looksLikeJSON(resp, data) {
 		msg = c.shorten(errorMessage(data))

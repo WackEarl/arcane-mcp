@@ -8,9 +8,10 @@ import (
 const (
 	// LogsTailName is the tool for the last lines of a container's log.
 	LogsTailName = "container_logs_tail"
-	// DefaultTailLines and MaxTailLines bound its argument "lines".
+	// DefaultTailLines is the default of its argument "lines".
 	DefaultTailLines = 200
-	MaxTailLines     = 5000
+	// MaxTailLines is the largest value of it.
+	MaxTailLines = 5000
 
 	logDownloadID = "download-container-logs"
 )

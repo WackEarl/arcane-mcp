@@ -3,6 +3,7 @@ module github.com/WackEarl/arcane-mcp
 go 1.27.5
 
 require (
+	github.com/coder/websocket v1.8.17
 	github.com/google/go-cmp v0.7.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 )
