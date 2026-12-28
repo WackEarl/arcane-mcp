@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `container_logs_tail` returns the last lines of a container's log (1 to 5000, default 200). It exists where `download_container_logs` does.
+- `container_exec` runs a command in a container and returns its output and exit code. It is off by default and needs `ARCANE_MCP_EXEC=true` and the mode `read-write-delete`. Lock it in MCPortal before you switch it on; `delete_*` does not cover it.
+- `arcane-mcp tools --exec` shows the tool table with `container_exec`.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

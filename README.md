@@ -7,7 +7,8 @@ An [MCP](https://modelcontextprotocol.io) server for the [Arcane](https://github
 - **Allowlist and denylist.** Built-in defaults expose what a read-only scoped key can read and keep out shells, secrets, users, roles, API keys, settings, backups, registries and webhooks.
 - **Secrets only as files.** The Arcane API key and the Bearer tokens are read from files. `ARCANE_API_KEY` or `ARCANE_MCP_TOKEN` as plain variables stop the start with exit code 2.
 - **Streamable HTTP with a Bearer token**, stateless (the way MCPortal talks to HTTP servers).
-- **Container logs** are available as text with a size limit.
+- **Container logs** are available as text with a size limit, whole or only the last lines.
+- **Commands in a container** only if you switch them on, see [Commands in a container](#commands-in-a-container).
 - A static binary in a distroless, nonroot image.
 
 What the default policy exposes exactly is in [SPEC.md](SPEC.md) and `testdata/tools-readonly.golden`.
@@ -36,7 +37,7 @@ docker run -d --name arcane-mcp \
 The image has no shell and needs no writable directory. Reach it on the Docker network (`http://arcane-mcp:8080/mcp`). Its `HEALTHCHECK` is built in (exec form).
 
 ```sh
-curl -s http://arcane-mcp:8080/healthz      # {"status":"ok","tools":69,"mode":"read-only"}
+curl -s http://arcane-mcp:8080/healthz      # {"status":"ok","tools":70,"mode":"read-only"}
 curl -s -o /dev/null -w '%{http_code}\n' http://arcane-mcp:8080/mcp   # 401 without a token
 ```
 
@@ -62,11 +63,11 @@ curl -s -o /dev/null -w '%{http_code}\n' http://arcane-mcp:8080/mcp   # 401 with
 
 | `ARCANE_MCP_MODE` | Tools with the default policy | What they can do |
 |---|---|---|
-| `read-only` (default) | 69 | read |
-| `read-write` | 86 | read, and 17 write tools: start, stop, restart, redeploy, update, pull, check, create, change |
-| `read-write-delete` | 96 | all of the above, and 10 delete tools, all named `delete_*` |
+| `read-only` (default) | 70 | read |
+| `read-write` | 87 | read, and 17 write tools: start, stop, restart, redeploy, update, pull, check, create, change |
+| `read-write-delete` | 97 (98 with `container_exec`) | all of the above, and 10 delete tools, all named `delete_*` |
 
-The write and delete tools are a fixed list, not the rest of the API: there is no tool to create or edit a container directly, to build images, to reach a shell or to change Arcane's users, keys or settings, in any mode. The full list with the Arcane operations is in [SPEC.md](SPEC.md).
+The write and delete tools are a fixed list, not the rest of the API: there is no tool to create or edit a container directly, to build images or to change Arcane's users, keys or settings, in any mode. The one way to a shell is `container_exec`, which is off by default (see [Commands in a container](#commands-in-a-container)). The full list with the Arcane operations is in [SPEC.md](SPEC.md).
 
 **The compose tools `create_project`, `update_project`, `deploy_project` and `redeploy_project` are effectively root on the Docker host:** whoever calls them in `read-write` or `read-write-delete` can run arbitrary compose content, including privileged containers and bind mounts. Lock them behind an approval, or remove them with a `deny` rule.
 
@@ -79,6 +80,18 @@ The write and delete tools are a fixed list, not the rest of the API: there is n
 - `update_project` cannot delete the override file: `removeOverride` and an empty `overrideContent` are refused.
 - The value of every `envContent` key in an answer is replaced by `***`.
 
+### Commands in a container
+
+`container_exec` runs one command with `/bin/sh` in a running container. Arguments: `{ "id": "0", "containerId": "<id from list_containers>", "command": "ls -l /data" }`; the command has at most 8192 bytes and may have several lines. The answer is `{"status":"done","exitCode":0,"output":"..."}`.
+
+**`container_exec` is off by default. Add `container_exec` to `unlock.tools` in MCPortal before setting `ARCANE_MCP_EXEC=true`; the pattern `delete_*` does not cover it.** The switch also needs `ARCANE_MCP_MODE=read-write-delete`, and the API key needs `containers:exec`.
+
+- A command can read every secret of the container; redaction does not stop a command that encodes its output. In a container with the Docker socket, or in a privileged one, it amounts to root on the Docker host.
+- It needs `/bin/sh` in the image. stdout and stderr are combined, and the command gets no input.
+- An exit code other than 0 is an answer, not an error. Of a long output the end is kept, at most `ARCANE_MCP_MAX_TEXT_BYTES`, with `"truncated":true`; a first line that is cut is left out.
+- `ARCANE_MCP_WRITE_TIMEOUT` is the time limit. When it ends first, the answer is `"status":"running"` with the output so far, and the command may go on in the container.
+- A `deny` rule removes the tool; `allow` and `unsafe_allow` cannot add it.
+
 ### Permissions of the API key
 
 Use one scoped key and add grants to it, per environment. **`environments:sync` is a global permission in Arcane: grant it without an environment**, a grant for one environment is refused with 403. Arcane adds the read permissions a grant requires (`*:list`, `*:read`, `activities:read`, `system:read`).
@@ -86,16 +99,16 @@ Use one scoped key and add grants to it, per environment. **`environments:sync` 
 | Mode | Grants in addition to those for reading |
 |---|---|
 | `read-write` | `containers:start`, `containers:stop`, `containers:restart`, `containers:redeploy`, `image-updates:apply`, `images:pull`, `image-updates:check`, `environments:sync`, `projects:deploy`, `projects:restart`, `projects:update`, `projects:create`, `networks:create`, `volumes:create` |
-| `read-write-delete` | the grants of `read-write`, and `containers:delete`, `images:delete`, `volumes:delete`, `networks:delete`, `projects:delete`, `projects:down`, `images:prune`, `networks:prune`, `volumes:prune`, `system:prune` |
+| `read-write-delete` | `containers:exec` only if you use `container_exec`; the grants of `read-write`, and `containers:delete`, `images:delete`, `volumes:delete`, `networks:delete`, `projects:delete`, `projects:down`, `images:prune`, `networks:prune`, `volumes:prune`, `system:prune` |
 
 The grants are the upper limit of what arcane-mcp can do; the mode and the policy only narrow it.
 
 ### Locking tools in MCPortal
 
-All delete tools share the prefix `delete_`, so one entry locks them, together with the two tools that write compose content:
+All delete tools share the prefix `delete_`, so one entry locks them, together with the two tools that write compose content and `container_exec`, which needs an entry of its own:
 
 ```json
-"unlock": { "tools": ["delete_*", "update_project", "create_project"], "maxMinutes": 15 }
+"unlock": { "tools": ["delete_*", "update_project", "create_project", "container_exec"], "maxMinutes": 15 }
 ```
 
 A lock in MCPortal does not protect against someone who calls arcane-mcp directly with its Bearer token: keep the service on an internal network without a host port.
@@ -109,13 +122,14 @@ A lock in MCPortal does not protect against someone who calls arcane-mcp directl
 | `ARCANE_MCP_TOKEN_FILE` | yes |  | File with Bearer tokens, one per line (rotation), each at least 32 characters |
 | `ARCANE_MCP_LISTEN` | no | `:8080` | Listen address |
 | `ARCANE_MCP_MODE` | no | `read-only` | `read-only`, `read-write` or `read-write-delete`, see [Modes](#modes) |
+| `ARCANE_MCP_EXEC` | no | `false` | `true` offers `container_exec`; needs the mode `read-write-delete`, see [Commands in a container](#commands-in-a-container) |
 | `ARCANE_MCP_POLICY_FILE` | no |  | JSON policy, see below |
 | `ARCANE_MCP_SPEC_FILE` | no |  | Read the spec from a file instead of the manager |
 | `ARCANE_MCP_SPEC_WAIT` | no | `120s` | How long to fetch the spec before exit 1 |
 | `ARCANE_MCP_CALL_TIMEOUT` | no | `30s` | Time limit per call of a read tool, including the wait for a slot |
-| `ARCANE_MCP_WRITE_TIMEOUT` | no | `90s` | Time limit per call of a write or delete tool (`1s` to `10m`) |
+| `ARCANE_MCP_WRITE_TIMEOUT` | no | `90s` | Time limit per call of a write or delete tool and of `container_exec` (`1s` to `10m`) |
 | `ARCANE_MCP_MAX_JSON_BYTES` | no | `262144` | Larger JSON answers are an error ("response too large, narrow the request (limit/start/filters)") |
-| `ARCANE_MCP_MAX_TEXT_BYTES` | no | `262144` | Text downloads (logs): the **last** N bytes, after `[truncated: showing last N of M bytes]` |
+| `ARCANE_MCP_MAX_TEXT_BYTES` | no | `262144` | Text downloads (logs): the **last** N bytes, after `[truncated: showing last N of M bytes]`; also the limit for the output of `container_exec` |
 | `ARCANE_MCP_MAX_INFLIGHT` | no | `8` | Concurrent calls to Arcane (1 to 1024) |
 | `ARCANE_MCP_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn`, `error` |
 | `ARCANE_CA_FILE` | no |  | Extra CA (PEM) for an https manager |
@@ -129,7 +143,7 @@ Commands: `arcane-mcp serve` (default), `healthcheck`, `version`, `tools`.
 An operation becomes a tool when it passes every step:
 
 1. **Mode.** Only `GET` operations pass the policy as tools. The write and delete tools come from the catalog, as the mode permits; for them, steps 2, 3 and 5 apply, and `allow` and `unsafe_allow` do nothing.
-2. **Hard exclusions** (nothing lifts them): `text/event-stream` operations and path segments `ws`, `websocket`, `stream`, `attach`, `exec`, `shell`, `terminal`, `console`.
+2. **Hard exclusions** (nothing lifts them): `text/event-stream` operations and path segments `ws`, `websocket`, `stream`, `attach`, `exec`, `shell`, `terminal`, `console`. `container_exec` is not an operation of the spec: only `ARCANE_MCP_EXEC` adds it, and of these steps only step 5 applies.
 3. **Default denials** (tags and segments for secrets, users, backups and so on; list in [SPEC.md](SPEC.md)). Only `unsafe_allow` lifts one.
 4. **Allowlist**: the policy file's `allow`, or the built-in default list.
 5. **Denylist**: `deny` rules. **Deny always wins.**
@@ -154,6 +168,8 @@ arcane-mcp tools --spec-file testdata/openapi-v3.4.2.json.gz --policy-file polic
 ## Container logs
 
 `download_container_logs` (`GET /agents/{id}/containers/{containerId}/logs/download`) returns the container's logs as text, cut to the **end** when larger than `ARCANE_MCP_MAX_TEXT_BYTES`. Arguments: `{ "id": "0", "containerId": "<id from list_containers>" }`. Arcane serves this as `application/octet-stream` with a `.log` file name; exactly that is treated as text. Other binary answers are refused.
+
+`container_logs_tail` returns only the last lines: the same arguments and `lines` (1 to 5000, default 200). `container_logs_tail` still makes Arcane transfer the whole log, so a very large log can run into `ARCANE_MCP_CALL_TIMEOUT`. The byte limit applies here too; a first line that is cut is left out. The tool exists only where the policy offers `download_container_logs`, and a `deny` rule can remove it alone.
 
 ## Redaction
 
@@ -204,7 +220,10 @@ curl -s http://arcane:3552/api/openapi.json > new.json
 arcane-mcp tools --spec-file new.json | diff - testdata/tools-readonly.golden
 arcane-mcp tools --spec-file new.json --mode read-write | diff - testdata/tools-readwrite.golden
 arcane-mcp tools --spec-file new.json --mode read-write-delete | diff - testdata/tools-read-write-delete.golden
+arcane-mcp tools --spec-file new.json --mode read-write-delete --exec | diff - testdata/tools-read-write-delete-exec.golden
 ```
+
+`container_exec` uses a path that the spec does not list, so this comparison does not notice a change there: try the tool after an Arcane update.
 
 A renamed `operationId` is a new tool name; adjust locks in MCPortal first. If an operation of the write and delete catalog is gone, the start in those modes fails and names it. The spec is read at start: restart after an Arcane update. The service logs the Arcane version and warns if it is not 3.4.2. Golden files change with `go test ./internal/tools -update`.
 
