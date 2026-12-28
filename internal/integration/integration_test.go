@@ -179,7 +179,7 @@ func TestAgainstRealManager(t *testing.T) {
 			t.Errorf("tool %s is not bound to a GET operation: %q", tool.Name, tool.Description)
 		}
 	}
-	for _, want := range []string{"list_containers", "download_container_logs", "list_environments"} {
+	for _, want := range []string{"list_containers", "download_container_logs", "container_logs_tail", "list_environments"} {
 		if !names[want] {
 			t.Errorf("tools/list lacks %s", want)
 		}
@@ -227,6 +227,11 @@ func TestAgainstRealManager(t *testing.T) {
 	}
 	if !strings.Contains(out, "hello-arcane-log") {
 		t.Errorf("the log lacks hello-arcane-log: %.500s", out)
+	}
+
+	last := ok(t, s, "container_logs_tail", map[string]any{"id": "0", "containerId": containerID, "lines": 1})
+	if strings.Count(last, "\n") > 1 || strings.Count(last, "hello-arcane-log") != 1 {
+		t.Errorf("container_logs_tail with one line = %q", last)
 	}
 
 	// A path value that tries to leave its segment is refused, no request.
@@ -291,20 +296,18 @@ func (l *logBuffer) String() string {
 	return l.b.String()
 }
 
+// grant is one permission of an API key; without an environment it is global.
+type grant struct {
+	EnvironmentID string `json:"environmentId,omitempty"`
+	Permission    string `json:"permission"`
+}
+
 // scopedKey creates an API key that holds the permissions of the catalog
 // tools of the given classes on environment 0 (the manager adds what they require)
 // and returns a file that holds it. The permissions on environments are
 // global in Arcane: a grant for one environment does not count.
 func scopedKey(t *testing.T, name string, classes ...policy.Class) string {
 	t.Helper()
-	admin, err := os.ReadFile(requireEnv(t, "ARCANE_API_KEY_FILE"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	type grant struct {
-		EnvironmentID string `json:"environmentId,omitempty"`
-		Permission    string `json:"permission"`
-	}
 	var grants []grant
 	seen := map[string]bool{}
 	for _, e := range catalog.Entries() {
@@ -316,6 +319,17 @@ func scopedKey(t *testing.T, name string, classes ...policy.Class) string {
 			}
 			grants = append(grants, grant{env, e.Permission})
 		}
+	}
+	return keyWith(t, name, grants...)
+}
+
+// keyWith creates an API key with these grants and returns a file that holds
+// it.
+func keyWith(t *testing.T, name string, grants ...grant) string {
+	t.Helper()
+	admin, err := os.ReadFile(requireEnv(t, "ARCANE_API_KEY_FILE"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	body := toJSON(t, map[string]any{"name": name, "permissions": grants})
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
@@ -395,6 +409,14 @@ func docker(t *testing.T, args ...string) string {
 		t.Fatalf("docker %s: %v", strings.Join(args, " "), err)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// removeContainer is for a cleanup, where the context of t is done.
+func removeContainer(t *testing.T, name string) {
+	t.Helper()
+	if out, err := exec.CommandContext(context.WithoutCancel(t.Context()), "docker", "rm", "-f", name).CombinedOutput(); err != nil {
+		t.Errorf("docker rm %s: %v: %s", name, err, out)
+	}
 }
 
 func env0(kv ...any) map[string]any {
