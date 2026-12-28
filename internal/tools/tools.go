@@ -54,6 +54,10 @@ type Tool struct {
 	Destructive bool // MCP destructiveHint
 	Idempotent  bool // MCP idempotentHint
 
+	// Tail is set for container_logs_tail: the answer is cut to the last
+	// lines, whose number is the argument "lines".
+	Tail bool
+
 	// The fields below are set for catalog tools only; see catalog.Entry.
 	Class     policy.Class
 	Action    string
@@ -168,7 +172,7 @@ func (t *Table) Lookup(name string) (Tool, bool) {
 
 // Build creates the tool table of doc under pol.
 func Build(doc *openapi.Document, pol *policy.Policy) (*Table, error) {
-	var tools []Tool
+	var tools, derived []Tool // derived: more tools for an operation that has one
 	owner := map[string]openapi.Operation{}
 	for _, op := range doc.Operations {
 		name := Name(op)
@@ -203,6 +207,24 @@ func Build(doc *openapi.Document, pol *policy.Policy) (*Table, error) {
 			Op:          op,
 			ReadOnly:    true,
 		})
+		if op.ID != logDownloadID {
+			continue
+		}
+		tail, ok, err := logsTail(op, pol)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", op.Method, op.Path, err)
+		}
+		if ok {
+			derived = append(derived, tail)
+		}
+	}
+	for _, tool := range derived {
+		if first, dup := owner[tool.Name]; dup {
+			return nil, fmt.Errorf("%w: %q is %s %s and %s %s", ErrCollision, tool.Name,
+				first.Method, first.Path, tool.Op.Method, tool.Op.Path)
+		}
+		owner[tool.Name] = tool.Op
+		tools = append(tools, tool)
 	}
 	written, err := catalogTools(doc, pol, owner)
 	if err != nil {
@@ -432,15 +454,16 @@ func description(op openapi.Operation) string {
 			text = text[:len(text)-1]
 		}
 	}
-	tag := ""
-	if len(op.Tags) > 0 {
-		tag = op.Tags[0]
-	}
-	line := fmt.Sprintf("Arcane %s %s (tag: %s)", op.Method, op.Path, tag)
+	line := operationLine(op)
 	if text == "" {
 		return line
 	}
 	return text + "\n" + line
+}
+
+// operationLine is the last line of a description: what the tool calls.
+func operationLine(op openapi.Operation) string {
+	return fmt.Sprintf("Arcane %s %s (tag: %s)", op.Method, op.Path, Tool{Op: op}.Tag())
 }
 
 func inputSchema(op openapi.Operation) (map[string]any, error) {

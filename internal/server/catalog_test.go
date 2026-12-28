@@ -129,7 +129,7 @@ func TestToolAnnotations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Tools) != 96 {
+	if len(list.Tools) != 97 {
 		t.Fatalf("%d tools listed", len(list.Tools))
 	}
 	for _, listed := range list.Tools {

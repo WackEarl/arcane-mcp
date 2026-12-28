@@ -67,7 +67,7 @@ func TestModeDefaultReadOnly(t *testing.T) {
 	if code := <-done; code != exitOK {
 		t.Errorf("exit = %d: %s", code, errOut.String())
 	}
-	if got, want := string(body), `{"status":"ok","tools":69,"mode":"read-only"}`; got != want {
+	if got, want := string(body), `{"status":"ok","tools":70,"mode":"read-only"}`; got != want {
 		t.Errorf("healthz = %q, want %q", got, want)
 	}
 }

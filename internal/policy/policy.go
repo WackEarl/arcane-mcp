@@ -248,6 +248,9 @@ func (p *Policy) DecideCatalog(c Candidate) Decision {
 	return Decision{Allowed: true}
 }
 
+// Denies reports whether a deny rule matches c.
+func (p *Policy) Denies(c Candidate) bool { return anyMatches(p.deny, c) }
+
 // allowed applies the allowlist. An operation released by unsafe_allow counts
 // as allowed: otherwise unsafe_allow could never lift anything.
 func (p *Policy) allowed(c Candidate, unsafe bool) bool {

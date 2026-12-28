@@ -137,10 +137,18 @@ func New(o Options) (*Client, error) {
 // text. Every error is a *ArgError or a *CallError whose message can be shown
 // to the MCP client.
 func (c *Client) Call(ctx context.Context, tool tools.Tool, args map[string]any) (string, error) {
+	lines := 0
+	if tool.Tail {
+		var err error
+		if args, lines, err = takeLines(args); err != nil {
+			return "", err
+		}
+	}
 	req, err := buildRequest(tool, args)
 	if err != nil {
 		return "", err
 	}
+	req.lines = lines
 	return c.send(ctx, req)
 }
 
@@ -243,7 +251,7 @@ func (c *Client) send(ctx context.Context, r request) (string, error) {
 	if r.stream && mediaType(resp) == jsonStream {
 		return c.readStream(ctx, resp.Body)
 	}
-	return c.success(ctx, r.class, resp)
+	return c.success(ctx, r, resp)
 }
 
 func ctxReason(ctx context.Context) string {
@@ -283,7 +291,7 @@ func isJSONType(mt string) bool {
 	return mt == "application/json" || strings.HasSuffix(mt, "+json")
 }
 
-func (c *Client) success(ctx context.Context, class policy.Class, resp *http.Response) (string, error) {
+func (c *Client) success(ctx context.Context, r request, resp *http.Response) (string, error) {
 	if resp.StatusCode == http.StatusNoContent {
 		return "ok", nil
 	}
@@ -292,7 +300,7 @@ func (c *Client) success(ctx context.Context, class policy.Class, resp *http.Res
 	case mt == "" || isJSONType(mt):
 		data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxJSON+1))
 		if err != nil {
-			return "", unreachable(ctx, class != policy.ClassRead, "the response was cut off")
+			return "", unreachable(ctx, r.class != policy.ClassRead, "the response was cut off")
 		}
 		if int64(len(data)) > c.maxJSON {
 			return "", callErr("response too large, narrow the request (limit/start/filters)")
@@ -302,9 +310,16 @@ func (c *Client) success(ctx context.Context, class policy.Class, resp *http.Res
 		}
 		return string(c.red.JSON(data)), nil
 	case strings.HasPrefix(mt, "text/") || isTextDownload(resp, mt):
+		if r.lines > 0 {
+			text, err := c.tailLines(resp.Body, r.lines, c.maxText)
+			if err != nil {
+				return "", unreachable(ctx, false, "the response was cut off")
+			}
+			return text, nil
+		}
 		tail, total, err := readTail(resp.Body, c.maxText)
 		if err != nil {
-			return "", unreachable(ctx, class != policy.ClassRead, "the response was cut off")
+			return "", unreachable(ctx, r.class != policy.ClassRead, "the response was cut off")
 		}
 		text := c.red.Text(string(tail))
 		if total > int64(len(tail)) {

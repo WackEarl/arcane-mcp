@@ -2,6 +2,7 @@ check_image_update	GET	/agents/{id}/images/updates/check	Image Updates
 check_image_update_by_id	GET	/agents/{id}/images/updates/check/{imageId}	Image Updates
 check_images	POST	/agents/{id}/images/updates/check	Image Updates
 check_upgrade	GET	/agents/{id}/system/upgrade/check	System
+container_logs_tail	GET	/agents/{id}/containers/{containerId}/logs/download	Containers
 container_status_counts	GET	/agents/{id}/containers/counts	Containers
 create_network	POST	/agents/{id}/networks	Networks
 create_project	POST	/agents/{id}/projects	Projects
