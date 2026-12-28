@@ -33,6 +33,8 @@ var (
 	// ErrMode: a delete tool below read-write-delete, or a writing request
 	// that no catalog tool stands for.
 	ErrMode = errors.New("the mode does not allow this operation")
+	// ErrExec: container_exec without its switch or below read-write-delete.
+	ErrExec = errors.New("container_exec is switched off")
 )
 
 const (
@@ -63,6 +65,8 @@ type Options struct {
 	// APIKey is sent as X-API-Key. It is never logged or returned.
 	APIKey string
 	Mode   policy.Mode
+	// Exec permits container_exec in the mode read-write-delete.
+	Exec bool
 	// CAPEM adds CA certificates for an https manager.
 	CAPEM []byte
 
@@ -92,6 +96,7 @@ type Client struct {
 	prefix  string
 	apiKey  string
 	mode    policy.Mode
+	exec    bool
 	http    *http.Client
 	agent   string
 	sem     chan struct{}
@@ -122,6 +127,7 @@ func New(o Options) (*Client, error) {
 		prefix:  strings.TrimRight(o.Prefix, "/"),
 		apiKey:  o.APIKey,
 		mode:    o.Mode,
+		exec:    o.Exec,
 		http:    hc,
 		agent:   "arcane-mcp/" + o.Version,
 		sem:     make(chan struct{}, inflight),
@@ -137,6 +143,9 @@ func New(o Options) (*Client, error) {
 // text. Every error is a *ArgError or a *CallError whose message can be shown
 // to the MCP client.
 func (c *Client) Call(ctx context.Context, tool tools.Tool, args map[string]any) (string, error) {
+	if tool.Exec || tool.Name == tools.ExecName {
+		return c.execute(ctx, args)
+	}
 	lines := 0
 	if tool.Tail {
 		var err error

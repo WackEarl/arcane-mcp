@@ -65,8 +65,10 @@ type Config struct {
 	// Tokens are the Bearer tokens MCP clients may use.
 	Tokens []Secret
 
-	Listen     string
-	Mode       policy.Mode
+	Listen string
+	Mode   policy.Mode
+	// Exec offers container_exec; it needs the mode read-write-delete.
+	Exec       bool
 	PolicyFile string
 	SpecFile   string
 
@@ -121,6 +123,10 @@ func Load(env Env) (*Config, error) {
 		l.errs = append(l.errs, fmt.Errorf("%w: ARCANE_MCP_MODE: %w", ErrInvalid, err))
 	}
 	c.Mode = mode
+	c.Exec = l.boolean("ARCANE_MCP_EXEC")
+	if c.Exec && err == nil && mode != policy.ReadWriteDelete {
+		l.errs = append(l.errs, fmt.Errorf("%w: ARCANE_MCP_EXEC=true: %w, but ARCANE_MCP_MODE is %s", ErrInvalid, policy.ErrExecMode, mode))
+	}
 	if c.WriteTimeout < minWriteTimeout || c.WriteTimeout > maxWriteTimeout {
 		l.fail("ARCANE_MCP_WRITE_TIMEOUT", "must be between 1s and 10m")
 	}
@@ -193,6 +199,15 @@ func (l *loader) size(name string, def int64) int64 {
 		return def
 	}
 	return n
+}
+
+// boolean reads "true" or "false"; without the variable it is false.
+func (l *loader) boolean(name string) bool {
+	raw := l.str(name, "false")
+	if raw != "true" && raw != "false" {
+		l.fail(name, "must be true or false")
+	}
+	return raw == "true"
 }
 
 // count reads a small positive integer: 1 to limit.

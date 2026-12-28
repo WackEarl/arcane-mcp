@@ -57,6 +57,9 @@ type Tool struct {
 	// Tail is set for container_logs_tail: the answer is cut to the last
 	// lines, whose number is the argument "lines".
 	Tail bool
+	// Exec is set for container_exec, the only tool that is not an operation
+	// of the spec.
+	Exec bool
 
 	// The fields below are set for catalog tools only; see catalog.Entry.
 	Class     policy.Class
@@ -172,7 +175,7 @@ func (t *Table) Lookup(name string) (Tool, bool) {
 
 // Build creates the tool table of doc under pol.
 func Build(doc *openapi.Document, pol *policy.Policy) (*Table, error) {
-	var tools, derived []Tool // derived: more tools for an operation that has one
+	var tools, derived []Tool // derived: tools beyond one per operation
 	owner := map[string]openapi.Operation{}
 	for _, op := range doc.Operations {
 		name := Name(op)
@@ -217,6 +220,9 @@ func Build(doc *openapi.Document, pol *policy.Policy) (*Table, error) {
 		if ok {
 			derived = append(derived, tail)
 		}
+	}
+	if tool, ok := execTool(pol); ok {
+		derived = append(derived, tool)
 	}
 	for _, tool := range derived {
 		if first, dup := owner[tool.Name]; dup {

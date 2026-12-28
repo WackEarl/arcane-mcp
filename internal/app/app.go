@@ -63,7 +63,7 @@ func Serve(ctx context.Context, env config.Env, version string, stderr io.Writer
 		return ExitUsage
 	}
 	log.InfoContext(ctx, "spec loaded", "arcane_version", doc.Version,
-		"operations", len(doc.Operations), "tools", table.Len(), "mode", string(cfg.Mode))
+		"operations", len(doc.Operations), "tools", table.Len(), "mode", string(cfg.Mode), "exec", cfg.Exec)
 
 	secrets := []string{cfg.APIKey.Reveal()}
 	tokens := make([]string, 0, len(cfg.Tokens))
@@ -107,7 +107,7 @@ func Serve(ctx context.Context, env config.Env, version string, stderr io.Writer
 func upstreamOptions(cfg *config.Config, basePath, version string, redactor *redact.Redactor) upstream.Options {
 	return upstream.Options{
 		BaseURL: cfg.URL, Prefix: upstream.Prefix(basePath), APIKey: cfg.APIKey.Reveal(),
-		Mode: cfg.Mode, CAPEM: cfg.CAPEM, CallTimeout: cfg.CallTimeout, WriteTimeout: cfg.WriteTimeout,
+		Mode: cfg.Mode, Exec: cfg.Exec, CAPEM: cfg.CAPEM, CallTimeout: cfg.CallTimeout, WriteTimeout: cfg.WriteTimeout,
 		MaxJSONBytes: cfg.MaxJSONBytes, MaxTextBytes: cfg.MaxTextBytes, MaxInflight: cfg.MaxInflight,
 		Version: version, Redactor: redactor,
 	}
@@ -128,7 +128,11 @@ func loadPolicy(cfg *config.Config) (*policy.Policy, error) {
 			return nil, err
 		}
 	}
-	return policy.New(cfg.Mode, file)
+	pol, err := policy.New(cfg.Mode, file)
+	if err != nil || !cfg.Exec {
+		return pol, err
+	}
+	return pol.WithExec()
 }
 
 // loadSpec reads the spec from the configured file or fetches it from the
