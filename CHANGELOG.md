@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
 ### Added
 
 - `container_logs_tail` returns the last lines of a container's log (1 to 5000, default 200). It exists where `download_container_logs` does.
